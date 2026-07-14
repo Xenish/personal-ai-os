@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from personal_ai_os.api.dependencies import (
+    get_worker_registry_service,
+    require_admin_token,
+    require_worker_auth,
+)
+from personal_ai_os.application.errors import ConflictError, NotFoundError
+from personal_ai_os.application.services.workers import WorkerRegistryService
+from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
+
+
+class WorkerEnrollRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=255)
+    public_key: str | None = None
+    capabilities: list[str]
+    allowed_job_types: list[str] = Field(default_factory=list)
+    max_concurrent_jobs: int = Field(default=1, ge=1)
+
+
+class WorkerEnrollResponse(BaseModel):
+    worker_id: uuid.UUID
+    state: WorkerState
+    created_at: datetime
+
+
+class WorkerApproveRequest(BaseModel):
+    trust_level: TrustLevel
+    allowed_job_types: list[str]
+    max_concurrent_jobs: int = Field(ge=1)
+
+
+class WorkerHeartbeatRequest(BaseModel):
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkerSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    worker_id: uuid.UUID
+    display_name: str
+    state: WorkerState
+    trust_level: TrustLevel
+    capabilities: list[str]
+    allowed_job_types: list[str]
+    max_concurrent_jobs: int
+    public_key: str | None
+    last_heartbeat_at: datetime | None
+    created_at: datetime
+    approved_at: datetime | None
+    disabled_at: datetime | None
+
+
+class WorkerApproveResponse(BaseModel):
+    worker: WorkerSummaryResponse
+    credential_token: str
+    credential_issued_at: datetime
+
+
+class WorkerHeartbeatResponse(BaseModel):
+    worker_id: uuid.UUID
+    state: WorkerState
+    last_heartbeat_at: datetime
+
+
+router = APIRouter(prefix="/api/v1/workers", tags=["workers"])
+
+
+@router.post("/enroll", response_model=WorkerEnrollResponse, status_code=status.HTTP_201_CREATED)
+async def enroll_worker(
+    payload: WorkerEnrollRequest,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerEnrollResponse:
+    result = await service.enroll_worker(
+        display_name=payload.display_name,
+        public_key=payload.public_key,
+        capabilities=payload.capabilities,
+        allowed_job_types=payload.allowed_job_types,
+        max_concurrent_jobs=payload.max_concurrent_jobs,
+    )
+    return WorkerEnrollResponse(
+        worker_id=result.worker_id,
+        state=result.state,
+        created_at=result.created_at,
+    )
+
+
+@router.post(
+    "/{worker_id}/approve",
+    response_model=WorkerApproveResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def approve_worker(
+    worker_id: uuid.UUID,
+    payload: WorkerApproveRequest,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerApproveResponse:
+    try:
+        result = await service.approve_worker(
+            worker_id=worker_id,
+            trust_level=payload.trust_level,
+            allowed_job_types=payload.allowed_job_types,
+            max_concurrent_jobs=payload.max_concurrent_jobs,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return WorkerApproveResponse(
+        worker=WorkerSummaryResponse.model_validate(result.worker),
+        credential_token=result.credential_token,
+        credential_issued_at=result.credential_issued_at,
+    )
+
+
+@router.post(
+    "/{worker_id}/heartbeat",
+    response_model=WorkerHeartbeatResponse,
+    dependencies=[Depends(require_worker_auth)],
+)
+async def heartbeat_worker(
+    worker_id: uuid.UUID,
+    payload: WorkerHeartbeatRequest,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerHeartbeatResponse:
+    try:
+        result = await service.record_heartbeat(worker_id=worker_id, payload=payload.payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return WorkerHeartbeatResponse(
+        worker_id=result.worker_id,
+        state=result.state,
+        last_heartbeat_at=result.last_heartbeat_at,
+    )
+
+
+@router.get(
+    "",
+    response_model=list[WorkerSummaryResponse],
+    dependencies=[Depends(require_admin_token)],
+)
+async def list_workers(
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+    state: Annotated[WorkerState | None, Query()] = None,
+    trust_level: Annotated[TrustLevel | None, Query()] = None,
+) -> list[WorkerSummaryResponse]:
+    workers = await service.list_workers(state=state, trust_level=trust_level)
+    return [WorkerSummaryResponse.model_validate(worker) for worker in workers]
+
+
+@router.get(
+    "/{worker_id}",
+    response_model=WorkerSummaryResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def get_worker(
+    worker_id: uuid.UUID,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerSummaryResponse:
+    try:
+        worker = await service.get_worker(worker_id=worker_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return WorkerSummaryResponse.model_validate(worker)
+
+
+@router.post(
+    "/{worker_id}/drain",
+    response_model=WorkerSummaryResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def drain_worker(
+    worker_id: uuid.UUID,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerSummaryResponse:
+    try:
+        worker = await service.drain_worker(worker_id=worker_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return WorkerSummaryResponse.model_validate(worker)
+
+
+@router.post(
+    "/{worker_id}/revoke",
+    response_model=WorkerSummaryResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def revoke_worker(
+    worker_id: uuid.UUID,
+    service: Annotated[WorkerRegistryService, Depends(get_worker_registry_service)],
+) -> WorkerSummaryResponse:
+    try:
+        worker = await service.revoke_worker(worker_id=worker_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return WorkerSummaryResponse.model_validate(worker)
