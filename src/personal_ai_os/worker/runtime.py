@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -9,15 +10,16 @@ from typing import Any
 
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import ClaimedJob, CoreApiClient
-from personal_ai_os.worker.errors import JobExecutionError
+from personal_ai_os.worker.errors import JobExecutionError, LeaseLostError
 from personal_ai_os.worker.handlers import EchoJobHandler, JobHandler
 
 
-@dataclass(frozen=True)
+@dataclass
 class ActiveAttempt:
     attempt_id: uuid.UUID
     lease_token: str
     job_type: str
+    lease_lost: bool = False
 
 
 class WorkerRuntime:
@@ -28,6 +30,7 @@ class WorkerRuntime:
         api_client: CoreApiClient | None = None,
         handlers: Mapping[str, JobHandler] | None = None,
         sleep_func: Callable[[float], Awaitable[None]] | None = None,
+        random_uniform: Callable[[float, float], float] | None = None,
     ) -> None:
         self._settings = settings
         worker_id = settings.worker_id
@@ -41,9 +44,11 @@ class WorkerRuntime:
             worker_bearer_token=worker_bearer_token or "",
         )
         self._sleep = sleep_func or asyncio.sleep
+        self._random_uniform = random_uniform or random.uniform
         self._handlers: Mapping[str, JobHandler] = handlers or {"echo": EchoJobHandler()}
         self._active_attempt: ActiveAttempt | None = None
         self._running = True
+        self._shutdown_requested = asyncio.Event()
 
     async def run(self) -> None:
         heartbeat_task = asyncio.create_task(self._worker_heartbeat_loop())
@@ -51,7 +56,7 @@ class WorkerRuntime:
             while self._running:
                 processed_job = await self.run_once()
                 if not processed_job:
-                    await self._sleep(self._settings.worker_claim_poll_interval_seconds)
+                    await self._sleep_until_shutdown(self.next_claim_poll_interval_seconds())
         finally:
             heartbeat_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -59,11 +64,17 @@ class WorkerRuntime:
             await self._api_client.close()
 
     async def run_once(self) -> bool:
+        if not self._running:
+            return False
         claimed_job = await self._api_client.claim_job()
         if claimed_job is None:
             return False
         await self._execute_claimed_job(claimed_job)
         return True
+
+    def request_shutdown(self) -> None:
+        self._running = False
+        self._shutdown_requested.set()
 
     def build_worker_heartbeat_payload(self) -> dict[str, Any]:
         active_attempt_id = (
@@ -75,18 +86,25 @@ class WorkerRuntime:
             "supported_job_types": sorted(self._handlers.keys()),
         }
 
+    def next_claim_poll_interval_seconds(self) -> float:
+        return self._random_uniform(
+            self._settings.worker_claim_min_interval_seconds,
+            self._settings.worker_claim_max_interval_seconds,
+        )
+
     async def _worker_heartbeat_loop(self) -> None:
         while self._running:
             await self._api_client.send_worker_heartbeat(self.build_worker_heartbeat_payload())
-            await self._sleep(self._settings.worker_heartbeat_interval_seconds)
+            await self._sleep_until_shutdown(self._settings.worker_heartbeat_interval_seconds)
 
     async def _execute_claimed_job(self, claimed_job: ClaimedJob) -> None:
-        self._active_attempt = ActiveAttempt(
+        active_attempt = ActiveAttempt(
             attempt_id=claimed_job.attempt_id,
             lease_token=claimed_job.lease_token,
             job_type=claimed_job.job_type,
         )
-        lease_task = asyncio.create_task(self._lease_renewal_loop(claimed_job))
+        self._active_attempt = active_attempt
+        lease_task = asyncio.create_task(self._lease_renewal_loop(claimed_job, active_attempt))
         try:
             handler = self._handlers.get(claimed_job.job_type)
             if handler is None:
@@ -96,39 +114,68 @@ class WorkerRuntime:
                     retryable=False,
                 )
             result = await handler.execute(claimed_job.payload, self._worker_id)
+            if active_attempt.lease_lost:
+                return
             await self._api_client.complete_attempt(
                 attempt_id=claimed_job.attempt_id,
                 lease_token=claimed_job.lease_token,
                 result=result,
             )
         except JobExecutionError as exc:
-            await self._api_client.fail_attempt(
-                attempt_id=claimed_job.attempt_id,
-                lease_token=claimed_job.lease_token,
-                error_code=exc.error_code,
-                error_message=exc.error_message,
-                retryable=exc.retryable,
-            )
+            if active_attempt.lease_lost:
+                return
+            with contextlib.suppress(LeaseLostError):
+                await self._api_client.fail_attempt(
+                    attempt_id=claimed_job.attempt_id,
+                    lease_token=claimed_job.lease_token,
+                    error_code=exc.error_code,
+                    error_message=exc.error_message,
+                    retryable=exc.retryable,
+                )
+        except LeaseLostError:
+            active_attempt.lease_lost = True
         except Exception as exc:
-            await self._api_client.fail_attempt(
-                attempt_id=claimed_job.attempt_id,
-                lease_token=claimed_job.lease_token,
-                error_code="UNEXPECTED_EXECUTION_ERROR",
-                error_message=str(exc),
-                retryable=False,
-            )
+            if active_attempt.lease_lost:
+                return
+            with contextlib.suppress(LeaseLostError):
+                await self._api_client.fail_attempt(
+                    attempt_id=claimed_job.attempt_id,
+                    lease_token=claimed_job.lease_token,
+                    error_code="UNEXPECTED_EXECUTION_ERROR",
+                    error_message=str(exc),
+                    retryable=False,
+                )
         finally:
             lease_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await lease_task
             self._active_attempt = None
 
-    async def _lease_renewal_loop(self, claimed_job: ClaimedJob) -> None:
+    async def _lease_renewal_loop(
+        self,
+        claimed_job: ClaimedJob,
+        active_attempt: ActiveAttempt,
+    ) -> None:
         while True:
-            await self._sleep(self._settings.worker_lease_renewal_interval_seconds)
-            await self._api_client.heartbeat_attempt(
-                attempt_id=claimed_job.attempt_id,
-                lease_token=claimed_job.lease_token,
-                lease_extension_seconds=self._settings.job_lease_seconds,
-                payload={"status": "running"},
-            )
+            await self._sleep(self._settings.job_lease_renew_interval_seconds)
+            try:
+                await self._api_client.renew_attempt_lease(
+                    attempt_id=claimed_job.attempt_id,
+                    lease_token=claimed_job.lease_token,
+                    lease_extension_seconds=self._settings.job_lease_seconds,
+                    payload={"status": "running"},
+                )
+            except LeaseLostError:
+                active_attempt.lease_lost = True
+                return
+
+    async def _sleep_until_shutdown(self, timeout_seconds: float) -> None:
+        if timeout_seconds <= 0:
+            await self._sleep(0)
+            return
+        if self._shutdown_requested.is_set():
+            return
+        try:
+            await asyncio.wait_for(self._shutdown_requested.wait(), timeout=timeout_seconds)
+        except TimeoutError:
+            return

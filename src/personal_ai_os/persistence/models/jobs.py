@@ -4,11 +4,11 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from personal_ai_os.domain.jobs.types import ApprovalState, JobAttemptState, JobState
+from personal_ai_os.domain.jobs.types import ApprovalState, ArtifactRole, JobAttemptState, JobState
 from personal_ai_os.domain.workers.types import TrustLevel
 from personal_ai_os.persistence.base import Base
 from personal_ai_os.persistence.types import build_sqlalchemy_enum
@@ -56,6 +56,14 @@ class Job(Base):
 
 class JobAttempt(Base):
     __tablename__ = "job_attempts"
+    __table_args__ = (
+        Index(
+            "uq_job_attempts_active_job",
+            "job_id",
+            unique=True,
+            postgresql_where=text("state IN ('assigned', 'running')"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id: Mapped[uuid.UUID] = mapped_column(
@@ -123,6 +131,23 @@ class JobLog(Base):
 
 class JobArtifact(Base):
     __tablename__ = "job_artifacts"
+    __table_args__ = (
+        Index(
+            "uq_job_artifacts_input_job_path",
+            "job_id",
+            "logical_path",
+            unique=True,
+            postgresql_where=text("role = 'input'"),
+        ),
+        Index(
+            "uq_job_artifacts_output_attempt_path",
+            "attempt_id",
+            "logical_path",
+            unique=True,
+            postgresql_where=text("role = 'output'"),
+        ),
+        Index("uq_job_artifacts_storage_key", "storage_key", unique=True),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id: Mapped[uuid.UUID] = mapped_column(
@@ -137,8 +162,16 @@ class JobArtifact(Base):
         nullable=True,
         index=True,
     )
-    artifact_type: Mapped[str] = mapped_column(String(length=100), nullable=False)
-    uri: Mapped[str] = mapped_column(String(length=1024), nullable=False)
+    role: Mapped[ArtifactRole] = mapped_column(
+        build_sqlalchemy_enum(ArtifactRole, "artifact_role"),
+        nullable=False,
+        index=True,
+    )
+    logical_path: Mapped[str] = mapped_column(String(length=255), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(length=255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(length=255), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(length=64), nullable=False)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

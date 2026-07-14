@@ -10,19 +10,22 @@ import pytest
 
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import ClaimedJob
-from personal_ai_os.worker.errors import JobExecutionError
+from personal_ai_os.worker.errors import JobExecutionError, LeaseLostError
 from personal_ai_os.worker.handlers import EchoJobHandler
-from personal_ai_os.worker.runtime import WorkerRuntime
+from personal_ai_os.worker.runtime import ActiveAttempt, WorkerRuntime
 
 
 @dataclass
 class FakeApiClient:
-    claimed_job: ClaimedJob | None = None
+    claimed_jobs: list[ClaimedJob] = field(default_factory=list)
     worker_heartbeats: list[dict[str, Any]] = field(default_factory=list)
-    attempt_heartbeats: list[dict[str, Any]] = field(default_factory=list)
+    renewed_attempts: list[dict[str, Any]] = field(default_factory=list)
     completed_attempts: list[dict[str, Any]] = field(default_factory=list)
     failed_attempts: list[dict[str, Any]] = field(default_factory=list)
     closed: bool = False
+    claim_calls: int = 0
+    lease_lost_on_renew: bool = False
+    lease_lost_on_complete: bool = False
 
     async def close(self) -> None:
         self.closed = True
@@ -31,11 +34,12 @@ class FakeApiClient:
         self.worker_heartbeats.append(payload)
 
     async def claim_job(self) -> ClaimedJob | None:
-        job = self.claimed_job
-        self.claimed_job = None
-        return job
+        self.claim_calls += 1
+        if not self.claimed_jobs:
+            return None
+        return self.claimed_jobs.pop(0)
 
-    async def heartbeat_attempt(
+    async def renew_attempt_lease(
         self,
         *,
         attempt_id: uuid.UUID,
@@ -43,7 +47,9 @@ class FakeApiClient:
         lease_extension_seconds: int | None,
         payload: dict[str, Any],
     ) -> None:
-        self.attempt_heartbeats.append(
+        if self.lease_lost_on_renew:
+            raise LeaseLostError("lease expired")
+        self.renewed_attempts.append(
             {
                 "attempt_id": attempt_id,
                 "lease_token": lease_token,
@@ -59,6 +65,8 @@ class FakeApiClient:
         lease_token: str,
         result: dict[str, Any],
     ) -> None:
+        if self.lease_lost_on_complete:
+            raise LeaseLostError("lease expired")
         self.completed_attempts.append(
             {
                 "attempt_id": attempt_id,
@@ -94,6 +102,19 @@ class InvalidPayloadHandler:
             error_message="echo payload must include a string message",
             retryable=False,
         )
+
+
+class SlowHandler:
+    def __init__(self, delay_seconds: float = 0.05) -> None:
+        self._delay_seconds = delay_seconds
+
+    async def execute(self, payload: dict[str, Any], worker_id: str) -> dict[str, Any]:
+        await asyncio.sleep(self._delay_seconds)
+        return {
+            "message": payload["message"],
+            "worker_id": worker_id,
+            "executed_at": datetime.now(UTC).isoformat(),
+        }
 
 
 async def test_echo_job_handler_returns_expected_result() -> None:
@@ -132,15 +153,17 @@ async def test_worker_runtime_run_once_returns_false_when_no_job(settings: Setti
 async def test_worker_runtime_fails_unsupported_job_type(settings: Settings) -> None:
     attempt_id = uuid.uuid4()
     api_client = FakeApiClient(
-        claimed_job=ClaimedJob(
-            job_id=uuid.uuid4(),
-            attempt_id=attempt_id,
-            job_type="python_script_job",
-            payload={"message": "merhaba"},
-            lease_token="lease-token",
-            lease_expires_at=datetime.now(UTC),
-            attempt_number=1,
-        )
+        claimed_jobs=[
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                job_type="python_script_job",
+                payload={"message": "merhaba"},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            )
+        ]
     )
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
 
@@ -166,7 +189,7 @@ def test_worker_runtime_builds_expected_heartbeat_payload(settings: Settings) ->
     }
 
 
-async def test_worker_runtime_lease_renewal_calls_attempt_heartbeat(settings: Settings) -> None:
+async def test_worker_runtime_lease_renewal_calls_attempt_renew(settings: Settings) -> None:
     claimed_job = ClaimedJob(
         job_id=uuid.uuid4(),
         attempt_id=uuid.uuid4(),
@@ -183,33 +206,40 @@ async def test_worker_runtime_lease_renewal_calls_attempt_heartbeat(settings: Se
         await asyncio.sleep(0)
 
     runtime._sleep = fast_sleep
-    lease_task = asyncio.create_task(runtime._lease_renewal_loop(claimed_job))
+    active_attempt = ActiveAttempt(
+        attempt_id=claimed_job.attempt_id,
+        lease_token=claimed_job.lease_token,
+        job_type=claimed_job.job_type,
+    )
+    lease_task = asyncio.create_task(runtime._lease_renewal_loop(claimed_job, active_attempt))
 
-    while not api_client.attempt_heartbeats:
+    while not api_client.renewed_attempts:
         await asyncio.sleep(0)
 
     lease_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await lease_task
 
-    assert len(api_client.attempt_heartbeats) == 1
-    assert api_client.attempt_heartbeats[0]["attempt_id"] == claimed_job.attempt_id
-    assert api_client.attempt_heartbeats[0]["lease_extension_seconds"] == settings.job_lease_seconds
-    assert api_client.attempt_heartbeats[0]["payload"] == {"status": "running"}
+    assert len(api_client.renewed_attempts) == 1
+    assert api_client.renewed_attempts[0]["attempt_id"] == claimed_job.attempt_id
+    assert api_client.renewed_attempts[0]["lease_extension_seconds"] == settings.job_lease_seconds
+    assert api_client.renewed_attempts[0]["payload"] == {"status": "running"}
 
 
 async def test_worker_runtime_handles_job_execution_error(settings: Settings) -> None:
     attempt_id = uuid.uuid4()
     api_client = FakeApiClient(
-        claimed_job=ClaimedJob(
-            job_id=uuid.uuid4(),
-            attempt_id=attempt_id,
-            job_type="echo",
-            payload={"message": 123},
-            lease_token="lease-token",
-            lease_expires_at=datetime.now(UTC),
-            attempt_number=1,
-        )
+        claimed_jobs=[
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                job_type="echo",
+                payload={"message": 123},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            )
+        ]
     )
     runtime = WorkerRuntime(
         settings=settings,
@@ -224,3 +254,100 @@ async def test_worker_runtime_handles_job_execution_error(settings: Settings) ->
     assert len(api_client.failed_attempts) == 1
     assert api_client.failed_attempts[0]["attempt_id"] == attempt_id
     assert api_client.failed_attempts[0]["error_code"] == "INVALID_ECHO_PAYLOAD"
+
+
+def test_worker_runtime_uses_configured_jitter(settings: Settings) -> None:
+    calls: list[tuple[float, float]] = []
+
+    def fake_uniform(minimum: float, maximum: float) -> float:
+        calls.append((minimum, maximum))
+        return 4.25
+
+    runtime = WorkerRuntime(
+        settings=settings,
+        api_client=cast(Any, FakeApiClient()),
+        random_uniform=fake_uniform,
+    )
+
+    interval = runtime.next_claim_poll_interval_seconds()
+
+    assert interval == 4.25
+    assert calls == [
+        (settings.worker_claim_min_interval_seconds, settings.worker_claim_max_interval_seconds)
+    ]
+
+
+async def test_worker_runtime_does_not_submit_completion_after_lease_loss(
+    settings: Settings,
+) -> None:
+    attempt_id = uuid.uuid4()
+    api_client = FakeApiClient(
+        claimed_jobs=[
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                job_type="echo",
+                payload={"message": "merhaba"},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            )
+        ],
+        lease_lost_on_renew=True,
+    )
+    runtime = WorkerRuntime(
+        settings=settings.model_copy(update={"job_lease_renew_interval_seconds": 0}),
+        api_client=cast(Any, api_client),
+        handlers={"echo": SlowHandler()},
+    )
+
+    processed = await runtime.run_once()
+
+    assert processed is True
+    assert api_client.renewed_attempts == []
+    assert api_client.completed_attempts == []
+    assert api_client.failed_attempts == []
+
+
+async def test_worker_runtime_graceful_shutdown_stops_new_claims(settings: Settings) -> None:
+    api_client = FakeApiClient()
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+    runtime.request_shutdown()
+
+    processed = await runtime.run_once()
+
+    assert processed is False
+    assert api_client.claim_calls == 0
+
+
+async def test_worker_runtime_finishes_running_job_after_shutdown_request(
+    settings: Settings,
+) -> None:
+    attempt_id = uuid.uuid4()
+    api_client = FakeApiClient(
+        claimed_jobs=[
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                job_type="echo",
+                payload={"message": "merhaba"},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            )
+        ]
+    )
+    runtime = WorkerRuntime(
+        settings=settings.model_copy(update={"job_lease_renew_interval_seconds": 0}),
+        api_client=cast(Any, api_client),
+        handlers={"echo": SlowHandler()},
+    )
+
+    execution_task = asyncio.create_task(runtime.run_once())
+    await asyncio.sleep(0.01)
+    runtime.request_shutdown()
+    processed = await execution_task
+
+    assert processed is True
+    assert len(api_client.completed_attempts) == 1
+    assert api_client.claim_calls == 1

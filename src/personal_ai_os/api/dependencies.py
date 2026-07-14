@@ -8,8 +8,10 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_ai_os.application.errors import AuthorizationError, NotFoundError
+from personal_ai_os.application.services.artifacts import ArtifactService
 from personal_ai_os.application.services.jobs import JobLeasingService
 from personal_ai_os.application.services.workers import WorkerRegistryService
+from personal_ai_os.artifacts.store import ArtifactStore
 from personal_ai_os.persistence.db import DatabaseSessionFactory
 from personal_ai_os.persistence.models.workers import Worker
 from personal_ai_os.persistence.repositories.workers import WorkerRepository
@@ -22,6 +24,10 @@ def get_settings(request: Request) -> Settings:
 
 def get_db_factory(request: Request) -> DatabaseSessionFactory:
     return cast(DatabaseSessionFactory, request.app.state.db_factory)
+
+
+def get_artifact_store(request: Request) -> ArtifactStore:
+    return cast(ArtifactStore, request.app.state.artifact_store)
 
 
 async def get_db_session(
@@ -42,6 +48,14 @@ async def get_job_leasing_service(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> JobLeasingService:
     return JobLeasingService(session=session, settings=settings)
+
+
+async def get_artifact_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    artifact_store: Annotated[ArtifactStore, Depends(get_artifact_store)],
+) -> ArtifactService:
+    return ArtifactService(session=session, settings=settings, artifact_store=artifact_store)
 
 
 async def require_admin_token(

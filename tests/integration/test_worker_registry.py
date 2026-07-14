@@ -153,6 +153,45 @@ async def test_worker_heartbeat_updates_worker_and_creates_record(settings: Sett
     assert heartbeats[0].payload == {"load": 0.1}
 
 
+async def test_worker_detail_reports_static_capabilities_for_secondary_worker(
+    settings: Settings,
+) -> None:
+    await _clear_worker_registry_tables(settings)
+    app = create_app()
+
+    async with _client(app) as client:
+        response = await client.post(
+            "/api/v1/workers/enroll",
+            json={
+                "display_name": "m1-secondary",
+                "public_key": None,
+                "capabilities": ["python", "arm64"],
+                "allowed_job_types": ["echo"],
+                "max_concurrent_jobs": 1,
+            },
+        )
+        worker_id = uuid.UUID(response.json()["worker_id"])
+        await client.post(
+            f"/api/v1/workers/{worker_id}/approve",
+            headers={"X-Admin-Token": settings.admin_api_token},
+            json={
+                "trust_level": "standard",
+                "allowed_job_types": ["echo"],
+                "max_concurrent_jobs": 1,
+            },
+        )
+        detail_response = await client.get(
+            f"/api/v1/workers/{worker_id}",
+            headers={"X-Admin-Token": settings.admin_api_token},
+        )
+
+    assert detail_response.status_code == 200
+    payload = detail_response.json()
+    assert payload["display_name"] == "m1-secondary"
+    assert payload["capabilities"] == ["python", "arm64"]
+    assert payload["allowed_job_types"] == ["echo"]
+
+
 async def test_worker_list_and_get_require_admin_token(settings: Settings) -> None:
     await _clear_worker_registry_tables(settings)
     app = create_app()

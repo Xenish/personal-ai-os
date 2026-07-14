@@ -14,7 +14,7 @@ from personal_ai_os.api.dependencies import (
 )
 from personal_ai_os.application.errors import AuthorizationError, ConflictError, NotFoundError
 from personal_ai_os.application.services.jobs import (
-    AttemptHeartbeatResult,
+    AttemptLeaseRenewalResult,
     AttemptTerminalResult,
     ClaimedJob,
     CreatedJob,
@@ -53,12 +53,12 @@ class ClaimJobResponse(BaseModel):
     attempt_number: int
 
 
-class AttemptHeartbeatRequest(BaseModel):
+class AttemptLeaseRenewalRequest(BaseModel):
     lease_extension_seconds: int | None = Field(default=None, ge=1)
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-class AttemptHeartbeatResponse(BaseModel):
+class AttemptLeaseRenewalResponse(BaseModel):
     attempt_id: uuid.UUID
     state: JobAttemptState
     lease_expires_at: datetime
@@ -122,18 +122,18 @@ async def claim_job(
     return _claim_job_response(result)
 
 
-@router.post("/job-attempts/{attempt_id}/heartbeat", response_model=AttemptHeartbeatResponse)
-async def heartbeat_attempt(
+@router.post("/job-attempts/{attempt_id}/renew-lease", response_model=AttemptLeaseRenewalResponse)
+async def renew_attempt_lease(
     attempt_id: uuid.UUID,
-    payload: AttemptHeartbeatRequest,
+    payload: AttemptLeaseRenewalRequest,
     worker: Annotated[Worker, Depends(require_current_worker)],
     service: Annotated[JobLeasingService, Depends(get_job_leasing_service)],
     x_lease_token: Annotated[str | None, Header()] = None,
-) -> AttemptHeartbeatResponse:
+) -> AttemptLeaseRenewalResponse:
     if x_lease_token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing lease token")
     try:
-        result = await service.heartbeat_attempt(
+        result = await service.renew_attempt_lease(
             attempt_id=attempt_id,
             worker=worker,
             lease_token=x_lease_token,
@@ -146,7 +146,7 @@ async def heartbeat_attempt(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return _attempt_heartbeat_response(result)
+    return _attempt_lease_renewal_response(result)
 
 
 @router.post("/job-attempts/{attempt_id}/complete", response_model=AttemptTerminalResponse)
@@ -225,8 +225,10 @@ def _claim_job_response(result: ClaimedJob) -> ClaimJobResponse:
     )
 
 
-def _attempt_heartbeat_response(result: AttemptHeartbeatResult) -> AttemptHeartbeatResponse:
-    return AttemptHeartbeatResponse(
+def _attempt_lease_renewal_response(
+    result: AttemptLeaseRenewalResult,
+) -> AttemptLeaseRenewalResponse:
+    return AttemptLeaseRenewalResponse(
         attempt_id=result.attempt_id,
         state=result.state,
         lease_expires_at=result.lease_expires_at,

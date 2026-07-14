@@ -4,3 +4,7 @@ class JobExecutionError(Exception):
         self.error_code = error_code
         self.error_message = error_message
         self.retryable = retryable
+
+
+class LeaseLostError(Exception):
+    """Raised when a worker no longer owns a job attempt lease."""

@@ -12,3 +12,11 @@ class ConflictError(ApplicationError):
 
 class AuthorizationError(ApplicationError):
     """Raised when authentication or authorization fails."""
+
+
+class InvalidRequestError(ApplicationError):
+    """Raised when input validation fails at the application boundary."""
+
+
+class PayloadTooLargeError(ApplicationError):
+    """Raised when an uploaded payload exceeds configured limits."""

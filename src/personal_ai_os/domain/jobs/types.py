@@ -30,3 +30,8 @@ class ApprovalState(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     EXPIRED = "expired"
+
+
+class ArtifactRole(StrEnum):
+    INPUT = "input"
+    OUTPUT = "output"

@@ -20,23 +20,77 @@ class Settings(BaseSettings):
     worker_id: str | None = Field(default=None, alias="WORKER_ID")
     worker_bearer_token: str | None = Field(default=None, alias="WORKER_BEARER_TOKEN")
     database_url: str = Field(
-        default="postgresql+asyncpg://personal_ai_os:change_me@localhost:5432/personal_ai_os",
+        default="postgresql+asyncpg://personal_ai_os:change_me@127.0.0.1:5433/personal_ai_os",
         alias="DATABASE_URL",
     )
     alembic_database_url: str | None = Field(default=None, alias="ALEMBIC_DATABASE_URL")
     job_lease_seconds: int = Field(default=60, alias="JOB_LEASE_SECONDS")
+    job_lease_renew_interval_seconds: int = Field(
+        default=20,
+        alias="JOB_LEASE_RENEW_INTERVAL_SECONDS",
+    )
+    job_retry_delay_seconds: int = Field(default=5, alias="JOB_RETRY_DELAY_SECONDS")
+    job_reaper_interval_seconds: int = Field(default=10, alias="JOB_REAPER_INTERVAL_SECONDS")
+    maintenance_loop_interval_seconds: int = Field(
+        default=10,
+        alias="MAINTENANCE_LOOP_INTERVAL_SECONDS",
+    )
+    maintenance_recovery_batch_size: int = Field(
+        default=10,
+        alias="MAINTENANCE_RECOVERY_BATCH_SIZE",
+    )
+    maintenance_stale_reconcile_batch_size: int = Field(
+        default=25,
+        alias="MAINTENANCE_STALE_RECONCILE_BATCH_SIZE",
+    )
+    maintenance_worker_liveness_batch_size: int = Field(
+        default=25,
+        alias="MAINTENANCE_WORKER_LIVENESS_BATCH_SIZE",
+    )
+    maintenance_advisory_lock_key: int = Field(
+        default=41001,
+        alias="MAINTENANCE_ADVISORY_LOCK_KEY",
+    )
+    artifact_storage_root: str = Field(
+        default=".data/artifacts",
+        alias="ARTIFACT_STORAGE_ROOT",
+    )
+    artifact_max_input_size_bytes: int = Field(
+        default=5 * 1024 * 1024,
+        alias="ARTIFACT_MAX_INPUT_SIZE_BYTES",
+    )
+    artifact_max_output_file_size_bytes: int = Field(
+        default=5 * 1024 * 1024,
+        alias="ARTIFACT_MAX_OUTPUT_FILE_SIZE_BYTES",
+    )
+    artifact_max_output_artifact_count: int = Field(
+        default=10,
+        alias="ARTIFACT_MAX_OUTPUT_ARTIFACT_COUNT",
+    )
+    artifact_max_output_total_size_bytes: int = Field(
+        default=10 * 1024 * 1024,
+        alias="ARTIFACT_MAX_OUTPUT_TOTAL_SIZE_BYTES",
+    )
+    worker_degraded_after_seconds: int = Field(
+        default=45,
+        alias="WORKER_DEGRADED_AFTER_SECONDS",
+    )
+    worker_offline_after_seconds: int = Field(
+        default=90,
+        alias="WORKER_OFFLINE_AFTER_SECONDS",
+    )
     worker_poll_interval_seconds: int = Field(default=5, alias="WORKER_POLL_INTERVAL_SECONDS")
     worker_heartbeat_interval_seconds: int = Field(
         default=15,
         alias="WORKER_HEARTBEAT_INTERVAL_SECONDS",
     )
-    worker_claim_poll_interval_seconds: int = Field(
+    worker_claim_min_interval_seconds: float = Field(
         default=3,
-        alias="WORKER_CLAIM_POLL_INTERVAL_SECONDS",
+        alias="WORKER_CLAIM_MIN_INTERVAL_SECONDS",
     )
-    worker_lease_renewal_interval_seconds: int = Field(
-        default=20,
-        alias="WORKER_LEASE_RENEWAL_INTERVAL_SECONDS",
+    worker_claim_max_interval_seconds: float = Field(
+        default=5,
+        alias="WORKER_CLAIM_MAX_INTERVAL_SECONDS",
     )
 
     @cached_property

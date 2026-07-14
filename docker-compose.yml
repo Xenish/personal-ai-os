@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: personal_ai_os
       POSTGRES_PASSWORD: change_me
     ports:
-      - "5432:5432"
+      - "5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U personal_ai_os -d personal_ai_os"]
       interval: 5s

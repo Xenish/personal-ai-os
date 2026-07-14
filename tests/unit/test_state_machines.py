@@ -73,6 +73,10 @@ def test_job_attempt_state_transition_accepts_running_to_failed() -> None:
     ensure_valid_job_attempt_state_transition(JobAttemptState.RUNNING, JobAttemptState.FAILED)
 
 
+def test_job_attempt_state_transition_accepts_running_to_expired() -> None:
+    ensure_valid_job_attempt_state_transition(JobAttemptState.RUNNING, JobAttemptState.EXPIRED)
+
+
 def test_job_attempt_state_transition_rejects_completed_to_running() -> None:
     with pytest.raises(InvalidJobAttemptStateTransitionError):
         ensure_valid_job_attempt_state_transition(

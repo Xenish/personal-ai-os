@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -28,8 +29,17 @@ class DatabaseSessionFactory:
         return self._engine
 
     @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
-        async with self._sessionmaker() as session:
+    async def session(self, *, bind: AsyncConnection | None = None) -> AsyncIterator[AsyncSession]:
+        sessionmaker = (
+            self._sessionmaker
+            if bind is None
+            else async_sessionmaker(
+                bind=bind,
+                class_=AsyncSession,
+                expire_on_commit=False,
+            )
+        )
+        async with sessionmaker() as session:
             yield session
 
 

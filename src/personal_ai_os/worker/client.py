@@ -3,9 +3,12 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
+
+from personal_ai_os.worker.errors import LeaseLostError
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,19 @@ class ClaimedJob:
     lease_token: str
     lease_expires_at: datetime
     attempt_number: int
+
+
+@dataclass(frozen=True)
+class RemoteArtifact:
+    artifact_id: uuid.UUID
+    job_id: uuid.UUID
+    attempt_id: uuid.UUID | None
+    role: str
+    logical_path: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    created_at: datetime
 
 
 class CoreApiClient:
@@ -63,7 +79,7 @@ class CoreApiClient:
             attempt_number=int(payload["attempt_number"]),
         )
 
-    async def heartbeat_attempt(
+    async def renew_attempt_lease(
         self,
         *,
         attempt_id: uuid.UUID,
@@ -72,14 +88,14 @@ class CoreApiClient:
         payload: dict[str, Any],
     ) -> None:
         response = await self._client.post(
-            f"/api/v1/job-attempts/{attempt_id}/heartbeat",
+            f"/api/v1/job-attempts/{attempt_id}/renew-lease",
             headers={"X-Lease-Token": lease_token},
             json={
                 "lease_extension_seconds": lease_extension_seconds,
                 "payload": payload,
             },
         )
-        response.raise_for_status()
+        await _raise_for_lease_bound_response(response)
 
     async def complete_attempt(
         self,
@@ -93,7 +109,7 @@ class CoreApiClient:
             headers={"X-Lease-Token": lease_token},
             json={"result": result},
         )
-        response.raise_for_status()
+        await _raise_for_lease_bound_response(response)
 
     async def fail_attempt(
         self,
@@ -113,4 +129,84 @@ class CoreApiClient:
                 "retryable": retryable,
             },
         )
-        response.raise_for_status()
+        await _raise_for_lease_bound_response(response)
+
+    async def list_input_artifacts(
+        self,
+        *,
+        attempt_id: uuid.UUID,
+        lease_token: str,
+    ) -> list[RemoteArtifact]:
+        response = await self._client.get(
+            f"/api/v1/job-attempts/{attempt_id}/artifacts/input",
+            headers={"X-Lease-Token": lease_token},
+        )
+        await _raise_for_lease_bound_response(response)
+        payload = response.json()
+        return [_to_remote_artifact(item) for item in payload]
+
+    async def download_input_artifact(
+        self,
+        *,
+        attempt_id: uuid.UUID,
+        artifact_id: uuid.UUID,
+        lease_token: str,
+        destination_path: Path,
+    ) -> None:
+        response = await self._client.get(
+            f"/api/v1/job-attempts/{attempt_id}/artifacts/{artifact_id}/download",
+            headers={"X-Lease-Token": lease_token},
+        )
+        await _raise_for_lease_bound_response(response)
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        with destination_path.open("wb") as output:
+            async for chunk in response.aiter_bytes():
+                output.write(chunk)
+
+    async def upload_output_artifact(
+        self,
+        *,
+        attempt_id: uuid.UUID,
+        lease_token: str,
+        logical_path: str,
+        file_path: Path,
+        content_type: str = "application/octet-stream",
+    ) -> RemoteArtifact:
+        with file_path.open("rb") as file_stream:
+            response = await self._client.post(
+                f"/api/v1/job-attempts/{attempt_id}/artifacts/output",
+                headers={"X-Lease-Token": lease_token},
+                files={
+                    "logical_path": (None, logical_path),
+                    "upload": (file_path.name, file_stream, content_type),
+                },
+            )
+        await _raise_for_lease_bound_response(response)
+        return _to_remote_artifact(response.json())
+
+
+async def _raise_for_lease_bound_response(response: httpx.Response) -> None:
+    if response.status_code in {httpx.codes.FORBIDDEN, httpx.codes.CONFLICT}:
+        detail = ""
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if isinstance(payload, dict):
+            detail = str(payload.get("detail", "lease no longer owned"))
+        raise LeaseLostError(detail or "lease no longer owned")
+    response.raise_for_status()
+
+
+def _to_remote_artifact(payload: dict[str, Any]) -> RemoteArtifact:
+    return RemoteArtifact(
+        artifact_id=uuid.UUID(payload["artifact_id"]),
+        job_id=uuid.UUID(payload["job_id"]),
+        attempt_id=None if payload["attempt_id"] is None else uuid.UUID(payload["attempt_id"]),
+        role=str(payload["role"]),
+        logical_path=str(payload["logical_path"]),
+        content_type=str(payload["content_type"]),
+        size_bytes=int(payload["size_bytes"]),
+        sha256=str(payload["sha256"]),
+        created_at=datetime.fromisoformat(payload["created_at"]),
+    )

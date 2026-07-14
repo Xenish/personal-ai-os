@@ -32,7 +32,7 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
     try:
         columns_by_table = await _get_columns_by_table(
             engine,
-            table_names=["workers", "jobs", "job_attempts"],
+            table_names=["workers", "jobs", "job_attempts", "job_artifacts"],
         )
     finally:
         await engine.dispose()
@@ -79,6 +79,19 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "error_code",
         "error_message",
     }.issubset(columns_by_table["job_attempts"])
+    assert {
+        "id",
+        "job_id",
+        "attempt_id",
+        "role",
+        "logical_path",
+        "storage_key",
+        "content_type",
+        "size_bytes",
+        "sha256",
+        "metadata_json",
+        "created_at",
+    }.issubset(columns_by_table["job_artifacts"])
 
 
 async def test_job_attempts_reference_jobs_separately(settings: Settings) -> None:
