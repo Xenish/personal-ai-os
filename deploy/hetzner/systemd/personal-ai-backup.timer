@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Personal AI OS application backup daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=personal-ai-backup.service
+
+[Install]
+WantedBy=timers.target

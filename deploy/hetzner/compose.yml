@@ -1,0 +1,116 @@
+name: personal-ai-staging
+
+x-app-env: &app-env
+  env_file:
+    - ${PERSONAL_AI_ENV_FILE:-/etc/personal-ai/staging.env}
+
+x-default-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-hardening: &app-hardening
+  read_only: true
+  init: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: *default-logging
+
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    restart: unless-stopped
+    stop_grace_period: 45s
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    mem_limit: 768m
+    cpus: 1.0
+    logging: *default-logging
+
+  migration:
+    <<: [*app-env, *app-hardening]
+    image: ${MIGRATION_IMAGE:?MIGRATION_IMAGE is required}
+    profiles: ["migration"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    networks:
+      - backend
+    mem_limit: 384m
+    cpus: 0.5
+
+  core-api:
+    <<: [*app-env, *app-hardening]
+    image: ${CORE_API_IMAGE:?CORE_API_IMAGE is required}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    ports:
+      - "${CORE_API_LOOPBACK_HOST:-127.0.0.1}:${CORE_API_LOOPBACK_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/app/.venv/bin/python -c \"from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready').read()\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    volumes:
+      - type: bind
+        source: ${HOST_ARTIFACTS_DIR:?HOST_ARTIFACTS_DIR is required}
+        target: /var/lib/personal-ai-os/artifacts
+    networks:
+      - backend
+    mem_limit: 512m
+    cpus: 1.0
+
+  maintenance-agent:
+    <<: [*app-env, *app-hardening]
+    image: ${MAINTENANCE_AGENT_IMAGE:?MAINTENANCE_AGENT_IMAGE is required}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    networks:
+      - backend
+    stop_grace_period: 45s
+    mem_limit: 256m
+    cpus: 0.5
+
+networks:
+  backend:
+    driver: bridge
+
+volumes:
+  postgres_data:
