@@ -51,7 +51,7 @@ main() {
 
   postgres_exec 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --compress=9' > "${tmp_dir}/postgres.dump"
   pg_restore --list "${tmp_dir}/postgres.dump" >/dev/null
-  current_db_revision | tr -d '[:space:]' > "${tmp_dir}/alembic_revision.txt"
+  current_db_revision_metadata > "${tmp_dir}/alembic_revision.txt"
 
   if [ -d "${HOST_ARTIFACTS_DIR}" ]; then
     tar -C "${HOST_ARTIFACTS_DIR}" -czf "${tmp_dir}/artifacts.tar.gz" .

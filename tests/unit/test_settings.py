@@ -77,6 +77,23 @@ def test_staging_accepts_explicit_cloud_safe_configuration(
     assert settings.cors_allowed_origins == ["https://operator.example.com"]
 
 
+def test_staging_control_plane_does_not_reject_placeholder_sandbox_image_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure_staging_env(monkeypatch)
+    monkeypatch.setenv(
+        "SANDBOX_IMAGE_REFERENCE",
+        "registry.example.com/personal-ai-os/python-safe-offline@sha256:replace-with-real-digest",
+    )
+
+    settings = Settings()
+
+    assert (
+        settings.sandbox_image_reference
+        == "registry.example.com/personal-ai-os/python-safe-offline@sha256:replace-with-real-digest"
+    )
+
+
 def test_trusted_proxy_count_must_be_non_negative(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TRUSTED_PROXY_COUNT", "-1")
 

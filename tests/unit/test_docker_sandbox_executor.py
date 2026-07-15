@@ -180,6 +180,42 @@ def test_mutable_image_references_are_rejected(tmp_path: Path) -> None:
         executor._validate_request(request)
 
 
+def test_placeholder_digest_image_references_are_rejected(tmp_path: Path) -> None:
+    executor = DockerSandboxExecutor(
+        workspace_root=tmp_path / "workspaces",
+        image_reference=(
+            "registry.example.com/personal-ai-os/python-safe-offline"
+            "@sha256:replace-with-real-digest"
+        ),
+        timeout_seconds=5,
+        memory_limit_mb=256,
+        cpu_limit=1.0,
+        pid_limit=64,
+        tmpfs_size_mb=32,
+        stdout_preview_limit_bytes=8,
+        stderr_preview_limit_bytes=8,
+    )
+    request = SandboxExecutionRequest(
+        execution_id=uuid.uuid4(),
+        image_reference=(
+            "registry.example.com/personal-ai-os/python-safe-offline"
+            "@sha256:replace-with-real-digest"
+        ),
+        command=("python", "-c", "print('x')"),
+        input_directory=tmp_path,
+        output_directory=tmp_path / "out",
+        timeout_seconds=5,
+        memory_limit_mb=256,
+        cpu_limit=1.0,
+        pid_limit=64,
+        stdout_limit_bytes=8,
+        stderr_limit_bytes=8,
+    )
+
+    with pytest.raises(ValueError, match="pinned by sha256 digest"):
+        executor._validate_request(request)
+
+
 async def test_docker_subprocess_is_spawned_without_shell(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

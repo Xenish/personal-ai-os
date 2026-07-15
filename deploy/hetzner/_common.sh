@@ -219,8 +219,32 @@ postgres_exec() {
   compose exec -T postgres sh -c "$1"
 }
 
+alembic_version_table_exists() {
+  local exists
+  exists="$(
+    postgres_exec \
+      'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT to_regclass('\''public.alembic_version'\'') IS NOT NULL"'
+  )"
+  exists="$(printf '%s' "${exists}" | tr -d '[:space:]')"
+  [ "${exists}" = "t" ]
+}
+
 current_db_revision() {
   postgres_exec 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT version_num FROM alembic_version LIMIT 1"'
+}
+
+current_db_revision_metadata() {
+  local exists
+  exists="$(
+    postgres_exec \
+      'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT to_regclass('\''public.alembic_version'\'') IS NOT NULL"'
+  )"
+  exists="$(printf '%s' "${exists}" | tr -d '[:space:]')"
+  if [ "${exists}" = "t" ]; then
+    current_db_revision | tr -d '[:space:]'
+    return
+  fi
+  printf 'uninitialized\n'
 }
 
 target_head_revision() {
