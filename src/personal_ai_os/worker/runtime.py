@@ -12,6 +12,8 @@ from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import ClaimedJob, CoreApiClient
 from personal_ai_os.worker.errors import JobExecutionError, LeaseLostError
 from personal_ai_os.worker.handlers import EchoJobHandler, JobHandler
+from personal_ai_os.worker.python_jobs import PythonScriptJobHandler
+from personal_ai_os.worker.sandbox import DockerSandboxExecutor
 
 
 @dataclass
@@ -45,12 +47,16 @@ class WorkerRuntime:
         )
         self._sleep = sleep_func or asyncio.sleep
         self._random_uniform = random_uniform or random.uniform
-        self._handlers: Mapping[str, JobHandler] = handlers or {"echo": EchoJobHandler()}
+        self._handlers: Mapping[str, JobHandler] = handlers or self._build_default_handlers()
+        self._handlers_prepared = False
+        self._effective_capabilities: list[str] = []
         self._active_attempt: ActiveAttempt | None = None
+        self._active_execution_cancel_event: asyncio.Event | None = None
         self._running = True
         self._shutdown_requested = asyncio.Event()
 
     async def run(self) -> None:
+        await self._prepare_handlers()
         heartbeat_task = asyncio.create_task(self._worker_heartbeat_loop())
         try:
             while self._running:
@@ -64,6 +70,7 @@ class WorkerRuntime:
             await self._api_client.close()
 
     async def run_once(self) -> bool:
+        await self._prepare_handlers()
         if not self._running:
             return False
         claimed_job = await self._api_client.claim_job()
@@ -75,6 +82,8 @@ class WorkerRuntime:
     def request_shutdown(self) -> None:
         self._running = False
         self._shutdown_requested.set()
+        if self._active_execution_cancel_event is not None:
+            self._active_execution_cancel_event.set()
 
     def build_worker_heartbeat_payload(self) -> dict[str, Any]:
         active_attempt_id = (
@@ -84,6 +93,7 @@ class WorkerRuntime:
             "status": "idle" if self._active_attempt is None else "running",
             "active_attempt_id": active_attempt_id,
             "supported_job_types": sorted(self._handlers.keys()),
+            "effective_capabilities": sorted(self._effective_capabilities),
         }
 
     def next_claim_poll_interval_seconds(self) -> float:
@@ -104,7 +114,11 @@ class WorkerRuntime:
             job_type=claimed_job.job_type,
         )
         self._active_attempt = active_attempt
-        lease_task = asyncio.create_task(self._lease_renewal_loop(claimed_job, active_attempt))
+        execution_cancel_event = asyncio.Event()
+        self._active_execution_cancel_event = execution_cancel_event
+        lease_task = asyncio.create_task(
+            self._lease_renewal_loop(claimed_job, active_attempt, execution_cancel_event)
+        )
         try:
             handler = self._handlers.get(claimed_job.job_type)
             if handler is None:
@@ -113,8 +127,8 @@ class WorkerRuntime:
                     error_message=f"unsupported job type: {claimed_job.job_type}",
                     retryable=False,
                 )
-            result = await handler.execute(claimed_job.payload, self._worker_id)
-            if active_attempt.lease_lost:
+            result = await handler.execute(claimed_job, self._worker_id, execution_cancel_event)
+            if active_attempt.lease_lost or execution_cancel_event.is_set():
                 return
             await self._api_client.complete_attempt(
                 attempt_id=claimed_job.attempt_id,
@@ -122,7 +136,7 @@ class WorkerRuntime:
                 result=result,
             )
         except JobExecutionError as exc:
-            if active_attempt.lease_lost:
+            if active_attempt.lease_lost or execution_cancel_event.is_set():
                 return
             with contextlib.suppress(LeaseLostError):
                 await self._api_client.fail_attempt(
@@ -131,11 +145,12 @@ class WorkerRuntime:
                     error_code=exc.error_code,
                     error_message=exc.error_message,
                     retryable=exc.retryable,
+                    result=exc.result,
                 )
         except LeaseLostError:
             active_attempt.lease_lost = True
         except Exception as exc:
-            if active_attempt.lease_lost:
+            if active_attempt.lease_lost or execution_cancel_event.is_set():
                 return
             with contextlib.suppress(LeaseLostError):
                 await self._api_client.fail_attempt(
@@ -149,12 +164,14 @@ class WorkerRuntime:
             lease_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await lease_task
+            self._active_execution_cancel_event = None
             self._active_attempt = None
 
     async def _lease_renewal_loop(
         self,
         claimed_job: ClaimedJob,
         active_attempt: ActiveAttempt,
+        execution_cancel_event: asyncio.Event,
     ) -> None:
         while True:
             await self._sleep(self._settings.job_lease_renew_interval_seconds)
@@ -167,6 +184,7 @@ class WorkerRuntime:
                 )
             except LeaseLostError:
                 active_attempt.lease_lost = True
+                execution_cancel_event.set()
                 return
 
     async def _sleep_until_shutdown(self, timeout_seconds: float) -> None:
@@ -179,3 +197,36 @@ class WorkerRuntime:
             await asyncio.wait_for(self._shutdown_requested.wait(), timeout=timeout_seconds)
         except TimeoutError:
             return
+
+    def _build_default_handlers(self) -> Mapping[str, JobHandler]:
+        return {
+            "echo": EchoJobHandler(),
+            "python_script": PythonScriptJobHandler(
+                settings=self._settings,
+                api_client=self._api_client,
+                sandbox_executor=DockerSandboxExecutor.from_settings(
+                    self._settings,
+                    allow_mutable_image_for_tests=(
+                        self._settings.sandbox_allow_mutable_image_test_override
+                    ),
+                ),
+            ),
+        }
+
+    async def _prepare_handlers(self) -> None:
+        if self._handlers_prepared:
+            return
+        prepared_handlers: dict[str, JobHandler] = {}
+        effective_capabilities: set[str] = set()
+        for job_type, handler in self._handlers.items():
+            prepare = getattr(handler, "prepare", None)
+            if callable(prepare):
+                available = await prepare()
+                if not available:
+                    continue
+                handler_capabilities = getattr(handler, "effective_capabilities", [])
+                effective_capabilities.update(str(item) for item in handler_capabilities)
+            prepared_handlers[job_type] = handler
+        self._handlers = prepared_handlers
+        self._effective_capabilities = sorted(effective_capabilities)
+        self._handlers_prepared = True

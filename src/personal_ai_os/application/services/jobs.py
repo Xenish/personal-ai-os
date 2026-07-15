@@ -7,17 +7,32 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from personal_ai_os.application.errors import AuthorizationError, ConflictError, NotFoundError
+from personal_ai_os.application.errors import (
+    AuthorizationError,
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+)
+from personal_ai_os.application.python_jobs import (
+    PYTHON_SCRIPT_EXECUTION_PROFILE,
+    PYTHON_SCRIPT_JOB_TYPE,
+    PYTHON_SCRIPT_REQUIRED_CAPABILITIES,
+    PYTHON_SCRIPT_SCHEMA_VERSION,
+    PythonScriptExecutionResult,
+    PythonScriptJobPayload,
+)
 from personal_ai_os.domain.jobs.state_machine import (
     ensure_valid_job_state_transition,
 )
-from personal_ai_os.domain.jobs.types import JobAttemptState, JobState
+from personal_ai_os.domain.jobs.types import ArtifactRole, JobAttemptState, JobState
 from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
 from personal_ai_os.persistence.models.audit import AuditEvent
 from personal_ai_os.persistence.models.jobs import Job
 from personal_ai_os.persistence.models.workers import Worker
+from personal_ai_os.persistence.repositories.artifacts import ArtifactRepository
 from personal_ai_os.persistence.repositories.jobs import (
     ACTIVE_ATTEMPT_STATES,
     AttemptMutationRecord,
@@ -33,6 +48,7 @@ LEASE_EXPIRED_MAX_ATTEMPTS_ERROR_CODE = "LEASE_EXPIRED_MAX_ATTEMPTS_REACHED"
 class CreatedJob:
     job_id: uuid.UUID
     state: JobState
+    job_type: str
     priority: int
     available_at: datetime
     created_at: datetime
@@ -65,6 +81,24 @@ class AttemptTerminalResult:
 
 
 @dataclass(frozen=True)
+class JobDetail:
+    job_id: uuid.UUID
+    job_type: str
+    state: JobState
+    priority: int
+    payload: dict[str, Any]
+    result: dict[str, Any] | None
+    execution_profile: str | None
+    required_capabilities: list[str]
+    required_trust_level: TrustLevel
+    max_attempts: int
+    available_at: datetime
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+@dataclass(frozen=True)
 class ExpiredAttemptRecoveryResult:
     recovered_attempt_count: int
     requeued_job_count: int
@@ -86,6 +120,7 @@ class JobLeasingService:
         self._session = session
         self._settings = settings
         self._repository = JobRepository(session)
+        self._artifact_repository = ArtifactRepository(session)
 
     async def create_job(
         self,
@@ -98,11 +133,21 @@ class JobLeasingService:
         max_attempts: int,
         available_at: datetime | None,
     ) -> CreatedJob:
+        if job_type == PYTHON_SCRIPT_JOB_TYPE:
+            if payload:
+                raise InvalidRequestError("python script jobs do not accept inline payload content")
+            if required_capabilities:
+                raise InvalidRequestError(
+                    "python script job capabilities are assigned by the server at enqueue time"
+                )
         effective_available_at = available_at or datetime.now(UTC)
+        initial_state = JobState.CREATED if job_type == PYTHON_SCRIPT_JOB_TYPE else JobState.QUEUED
         job = await self._repository.create_job(
             job_type=job_type,
+            state=initial_state,
             priority=priority,
             payload=payload,
+            execution_profile=None,
             required_capabilities=required_capabilities,
             required_trust_level=required_trust_level,
             max_attempts=max_attempts,
@@ -123,10 +168,75 @@ class JobLeasingService:
         return CreatedJob(
             job_id=job.id,
             state=job.state,
+            job_type=job.job_type,
             priority=job.priority,
             available_at=job.available_at,
             created_at=job.created_at,
         )
+
+    async def enqueue_python_script_job(
+        self,
+        *,
+        job_id: uuid.UUID,
+        script_artifact_id: uuid.UUID,
+        schema_version: int,
+        arguments: list[str],
+    ) -> JobDetail:
+        if schema_version != PYTHON_SCRIPT_SCHEMA_VERSION:
+            raise InvalidRequestError("unsupported python script schema_version")
+        _validate_python_script_arguments(
+            arguments=arguments,
+            max_argument_count=self._settings.python_script_max_argument_count,
+            max_argument_length=self._settings.python_script_max_argument_length,
+        )
+
+        job = await self._require_job_for_update(job_id)
+        if job.job_type != PYTHON_SCRIPT_JOB_TYPE:
+            raise ConflictError("job is not a python script job")
+        if job.state is not JobState.CREATED:
+            raise ConflictError("python script job is not in created state")
+
+        script_artifact = await self._artifact_repository.get_artifact(script_artifact_id)
+        if script_artifact is None:
+            raise NotFoundError("script artifact not found")
+        if script_artifact.role is not ArtifactRole.INPUT:
+            raise ConflictError("script artifact must be an input artifact")
+        if script_artifact.job_id != job.id:
+            raise ConflictError("script artifact does not belong to the target job")
+
+        ensure_valid_job_state_transition(job.state, JobState.QUEUED)
+        job.payload = PythonScriptJobPayload(
+            schema_version=schema_version,
+            script_artifact_id=script_artifact_id,
+            arguments=arguments,
+        ).model_dump(mode="json")
+        job.execution_profile = PYTHON_SCRIPT_EXECUTION_PROFILE
+        job.required_capabilities = list(PYTHON_SCRIPT_REQUIRED_CAPABILITIES)
+        job.required_trust_level = TrustLevel.STANDARD
+        job.state = JobState.QUEUED
+        self._session.add(
+            AuditEvent(
+                event_type="python_script_job.enqueued",
+                actor_type="admin",
+                actor_id="admin",
+                resource_type="job",
+                resource_id=str(job.id),
+                payload={
+                    "job_type": job.job_type,
+                    "execution_profile": job.execution_profile,
+                    "script_artifact_id": str(script_artifact_id),
+                },
+            )
+        )
+        await self._session.commit()
+        await self._session.refresh(job)
+        return _to_job_detail(job)
+
+    async def get_job(self, *, job_id: uuid.UUID) -> JobDetail:
+        job = await self._repository.get_job(job_id)
+        if job is None:
+            raise NotFoundError("job not found")
+        return _to_job_detail(job)
 
     async def claim_job(self, *, worker: Worker) -> ClaimedJob | None:
         lease_token = secrets.token_urlsafe(32)
@@ -264,6 +374,7 @@ class JobLeasingService:
         error_code: str,
         error_message: str,
         retryable: bool,
+        result: dict[str, Any] | None = None,
     ) -> AttemptTerminalResult:
         attempt = await self._repository.transition_attempt_to_terminal(
             attempt_id=attempt_id,
@@ -286,6 +397,7 @@ class JobLeasingService:
         job = await self._lock_and_transition_failed_job(
             attempt=attempt,
             retryable=retryable,
+            result=result,
         )
 
         self._session.add(
@@ -465,9 +577,15 @@ class JobLeasingService:
         result: dict[str, Any],
     ) -> Job:
         job = await self._require_job_for_update(attempt.job_id)
+        result_payload = await self._validate_job_result(
+            job=job,
+            attempt_id=attempt.id,
+            result=result,
+            expect_success=True,
+        )
         ensure_valid_job_state_transition(job.state, JobState.COMPLETED)
         job.state = JobState.COMPLETED
-        job.result = result
+        job.result = result_payload
         job.completed_at = _require_datetime(attempt.finished_at)
         return job
 
@@ -476,9 +594,20 @@ class JobLeasingService:
         *,
         attempt: AttemptMutationRecord,
         retryable: bool,
+        result: dict[str, Any] | None,
     ) -> Job:
         job = await self._require_job_for_update(attempt.job_id)
         finished_at = _require_datetime(attempt.finished_at)
+        result_payload = (
+            None
+            if result is None
+            else await self._validate_job_result(
+                job=job,
+                attempt_id=attempt.id,
+                result=result,
+                expect_success=False,
+            )
+        )
         if retryable and attempt.attempt_number < job.max_attempts:
             ensure_valid_job_state_transition(job.state, JobState.RETRYING)
             job.state = JobState.RETRYING
@@ -491,6 +620,8 @@ class JobLeasingService:
             ensure_valid_job_state_transition(job.state, JobState.FAILED)
             job.state = JobState.FAILED
             job.completed_at = finished_at
+            if result_payload is not None:
+                job.result = result_payload
         return job
 
     async def _lock_and_transition_recovered_job(
@@ -530,6 +661,55 @@ class JobLeasingService:
             raise NotFoundError("job not found")
         return job
 
+    async def _validate_job_result(
+        self,
+        *,
+        job: Job,
+        attempt_id: uuid.UUID,
+        result: dict[str, Any],
+        expect_success: bool,
+    ) -> dict[str, Any]:
+        if job.job_type != PYTHON_SCRIPT_JOB_TYPE:
+            return result
+        try:
+            parsed = PythonScriptExecutionResult.model_validate(result)
+        except ValidationError as exc:
+            raise ConflictError("python script result payload is invalid") from exc
+        if parsed.execution_profile != job.execution_profile:
+            raise ConflictError("python script execution profile does not match the job")
+        if expect_success:
+            if parsed.termination_reason != "completed" or parsed.exit_code != 0:
+                raise ConflictError("python script completion result is inconsistent")
+        if parsed.artifact_ids:
+            await self._validate_output_artifact_binding(
+                job=job,
+                attempt_id=attempt_id,
+                artifact_ids=parsed.artifact_ids,
+            )
+        return parsed.model_dump(mode="json")
+
+    async def _validate_output_artifact_binding(
+        self,
+        *,
+        job: Job,
+        attempt_id: uuid.UUID,
+        artifact_ids: list[uuid.UUID],
+    ) -> None:
+        seen: set[uuid.UUID] = set()
+        for artifact_id in artifact_ids:
+            if artifact_id in seen:
+                raise ConflictError("duplicate output artifact reference is not allowed")
+            seen.add(artifact_id)
+            artifact = await self._artifact_repository.get_artifact(artifact_id)
+            if artifact is None:
+                raise ConflictError("referenced output artifact does not exist")
+            if artifact.role is not ArtifactRole.OUTPUT:
+                raise ConflictError("referenced artifact is not an output artifact")
+            if artifact.job_id != job.id:
+                raise ConflictError("referenced output artifact belongs to another job")
+            if artifact.attempt_id != attempt_id:
+                raise ConflictError("referenced output artifact belongs to another attempt")
+
 
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -539,3 +719,54 @@ def _require_datetime(value: datetime | None) -> datetime:
     if value is None:
         raise ConflictError("expected datetime value")
     return value
+
+
+def _to_job_detail(job: Job) -> JobDetail:
+    return JobDetail(
+        job_id=job.id,
+        job_type=job.job_type,
+        state=job.state,
+        priority=job.priority,
+        payload=dict(job.payload),
+        result=None if job.result is None else dict(job.result),
+        execution_profile=job.execution_profile,
+        required_capabilities=list(job.required_capabilities),
+        required_trust_level=job.required_trust_level,
+        max_attempts=job.max_attempts,
+        available_at=job.available_at,
+        created_at=job.created_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+    )
+
+
+def _validate_python_script_arguments(
+    *,
+    arguments: list[str],
+    max_argument_count: int,
+    max_argument_length: int,
+) -> None:
+    if len(arguments) > max_argument_count:
+        raise InvalidRequestError("python script arguments exceed the configured count limit")
+    blocked_prefixes = {
+        "--network",
+        "--mount",
+        "--memory",
+        "--cpus",
+        "--pids-limit",
+        "--privileged",
+        "--user",
+        "--volume",
+        "--env",
+        "--ipc",
+        "--pid",
+        "-v",
+        "-e",
+    }
+    for argument in arguments:
+        if "\x00" in argument:
+            raise InvalidRequestError("python script arguments must not contain NUL characters")
+        if len(argument) > max_argument_length:
+            raise InvalidRequestError("python script argument exceeds the configured length limit")
+        if argument in blocked_prefixes:
+            raise InvalidRequestError("python script arguments must not contain Docker flags")

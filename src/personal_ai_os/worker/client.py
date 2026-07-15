@@ -119,6 +119,7 @@ class CoreApiClient:
         error_code: str,
         error_message: str,
         retryable: bool,
+        result: dict[str, Any] | None = None,
     ) -> None:
         response = await self._client.post(
             f"/api/v1/job-attempts/{attempt_id}/fail",
@@ -127,6 +128,7 @@ class CoreApiClient:
                 "error_code": error_code,
                 "error_message": error_message,
                 "retryable": retryable,
+                "result": result,
             },
         )
         await _raise_for_lease_bound_response(response)
@@ -171,11 +173,15 @@ class CoreApiClient:
         logical_path: str,
         file_path: Path,
         content_type: str = "application/octet-stream",
+        idempotency_key: str | None = None,
     ) -> RemoteArtifact:
         with file_path.open("rb") as file_stream:
             response = await self._client.post(
                 f"/api/v1/job-attempts/{attempt_id}/artifacts/output",
-                headers={"X-Lease-Token": lease_token},
+                headers={
+                    "X-Lease-Token": lease_token,
+                    **({} if idempotency_key is None else {"Idempotency-Key": idempotency_key}),
+                },
                 files={
                     "logical_path": (None, logical_path),
                     "upload": (file_path.name, file_stream, content_type),

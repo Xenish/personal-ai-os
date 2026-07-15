@@ -46,6 +46,14 @@ Each worker is expected to:
 
 Workers are replaceable infrastructure. If a worker disappears, the system must preserve correctness and recover through retry or reassignment rather than rely on that node returning.
 
+Worker-side isolated execution is intentionally abstracted behind a sandbox executor.
+The first executor backend is Docker-based isolation level 1 for approved offline
+workloads. See [docker-sandbox-executor-v1.md](./docker-sandbox-executor-v1.md).
+
+The first general offline workload type is an immutable single-file Python script
+job finalized through a draft-plus-enqueue flow. See
+[python-script-job-runbook.md](./python-script-job-runbook.md).
+
 ## Pull-Based Communication
 
 Communication is worker-initiated.

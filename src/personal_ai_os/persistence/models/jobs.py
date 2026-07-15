@@ -28,6 +28,7 @@ class Job(Base):
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    execution_profile: Mapped[str | None] = mapped_column(String(length=100), nullable=True)
     required_capabilities: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     required_trust_level: Mapped[TrustLevel] = mapped_column(
         build_sqlalchemy_enum(TrustLevel, "trust_level"),
@@ -146,6 +147,13 @@ class JobArtifact(Base):
             unique=True,
             postgresql_where=text("role = 'output'"),
         ),
+        Index(
+            "uq_job_artifacts_output_attempt_idempotency_key",
+            "attempt_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("role = 'output' AND idempotency_key IS NOT NULL"),
+        ),
         Index("uq_job_artifacts_storage_key", "storage_key", unique=True),
     )
 
@@ -172,6 +180,7 @@ class JobArtifact(Base):
     content_type: Mapped[str] = mapped_column(String(length=255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(length=64), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(length=255), nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

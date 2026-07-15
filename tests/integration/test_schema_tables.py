@@ -58,6 +58,7 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "priority",
         "payload",
         "result",
+        "execution_profile",
         "required_capabilities",
         "required_trust_level",
         "max_attempts",
@@ -89,6 +90,7 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "content_type",
         "size_bytes",
         "sha256",
+        "idempotency_key",
         "metadata_json",
         "created_at",
     }.issubset(columns_by_table["job_artifacts"])

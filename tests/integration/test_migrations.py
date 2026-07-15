@@ -12,7 +12,7 @@ from sqlalchemy.engine import URL, make_url
 
 from personal_ai_os.settings import Settings
 
-EXPECTED_HEAD = "0005_artifact_service_v1"
+EXPECTED_HEAD = "0006_python_script_job_v1"
 EXPECTED_TABLES = {
     "alembic_version",
     "approvals",
@@ -106,8 +106,8 @@ def test_single_step_round_trip_is_reversible(
 
     _run_alembic(alembic_url, "upgrade", "head")
     _run_alembic(alembic_url, "downgrade", "-1")
-    assert _run_alembic(alembic_url, "current") == "0004_active_attempt_unique_index"
-    _assert_artifact_service_schema_absent(database_dsn)
+    assert _run_alembic(alembic_url, "current") == "0005_artifact_service_v1"
+    _assert_python_script_job_schema_absent(database_dsn)
     _run_alembic(alembic_url, "upgrade", "head")
     _assert_schema_at_head(database_dsn)
 
@@ -211,6 +211,24 @@ def _assert_schema_at_head(database_dsn: str) -> None:
             indexdef = indexes[0]["indexdef"]
             assert "assigned" in indexdef
             assert "running" in indexdef
+
+            job_columns = await conn.fetch(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'jobs'
+                """
+            )
+            assert "execution_profile" in {row["column_name"] for row in job_columns}
+
+            artifact_columns = await conn.fetch(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'job_artifacts'
+                """
+            )
+            assert "idempotency_key" in {row["column_name"] for row in artifact_columns}
         finally:
             await conn.close()
 
@@ -291,6 +309,47 @@ def _assert_artifact_service_schema_absent(database_dsn: str) -> None:
             assert "artifact_type" in names
             assert "uri" in names
             assert "storage_key" not in names
+        finally:
+            await conn.close()
+
+    asyncio.run(inner())
+
+
+def _assert_python_script_job_schema_absent(database_dsn: str) -> None:
+    import asyncio
+
+    async def inner() -> None:
+        conn = await asyncpg.connect(database_dsn)
+        try:
+            job_columns = await conn.fetch(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'jobs'
+                """
+            )
+            job_column_names = {row["column_name"] for row in job_columns}
+            assert "execution_profile" not in job_column_names
+
+            artifact_columns = await conn.fetch(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'job_artifacts'
+                """
+            )
+            artifact_column_names = {row["column_name"] for row in artifact_columns}
+            assert "idempotency_key" not in artifact_column_names
+
+            indexes = await conn.fetch(
+                """
+                SELECT indexname
+                FROM pg_indexes
+                WHERE schemaname = 'public'
+                  AND indexname = 'uq_job_artifacts_output_attempt_idempotency_key'
+                """
+            )
+            assert indexes == []
         finally:
             await conn.close()
 

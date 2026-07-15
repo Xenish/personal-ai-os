@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import os
+import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
 from sqlalchemy.exc import IntegrityError
@@ -71,6 +75,8 @@ class ArtifactService:
         job = await self._artifact_repository.get_job(job_id)
         if job is None:
             raise NotFoundError("job not found")
+        if job.job_type == "python_script" and str(job.state) != "created":
+            raise ConflictError("python script job input artifacts are immutable after enqueue")
         existing = await self._artifact_repository.get_artifact_by_job_role_and_path(
             job_id=job_id,
             role=ArtifactRole.INPUT,
@@ -100,6 +106,7 @@ class ArtifactService:
         logical_path: str,
         content_type: str,
         file_stream: BinaryIO,
+        idempotency_key: str | None = None,
     ) -> ArtifactSummary:
         normalized_path = _normalize_logical_path(logical_path)
         attempt = await self._require_owned_active_attempt(
@@ -111,14 +118,6 @@ class ArtifactService:
             raise ConflictError("job attempt is missing job reference")
         if attempt.state not in {JobAttemptState.ASSIGNED, JobAttemptState.RUNNING}:
             raise ConflictError("job attempt is already terminal")
-
-        existing = await self._artifact_repository.get_artifact_by_attempt_role_and_path(
-            attempt_id=attempt_id,
-            role=ArtifactRole.OUTPUT,
-            logical_path=normalized_path,
-        )
-        if existing is not None:
-            raise ConflictError("output artifact logical_path already exists for attempt")
 
         output_count = await self._artifact_repository.count_output_artifacts_for_attempt(
             attempt_id
@@ -135,21 +134,52 @@ class ArtifactService:
         if remaining_output_budget <= 0:
             raise PayloadTooLargeError("output artifact total size limit exceeded")
 
-        summary = await self._store_artifact(
-            job_id=attempt.job_id,
-            attempt_id=attempt_id,
-            role=ArtifactRole.OUTPUT,
-            logical_path=normalized_path,
-            content_type=content_type,
-            file_stream=file_stream,
-            max_size_bytes=min(
-                self._settings.artifact_max_output_file_size_bytes,
-                remaining_output_budget,
-            ),
-            actor_type="worker",
-            actor_id=str(worker.id),
+        max_size_bytes = min(
+            self._settings.artifact_max_output_file_size_bytes,
+            remaining_output_budget,
         )
-        return summary
+        staged_upload = _stage_stream(file_stream=file_stream, max_size_bytes=max_size_bytes)
+        try:
+            if idempotency_key is not None:
+                existing_idempotent = await (
+                    self._artifact_repository.get_output_artifact_by_attempt_and_idempotency_key(
+                        attempt_id=attempt_id,
+                        idempotency_key=idempotency_key,
+                    )
+                )
+                if existing_idempotent is not None:
+                    if (
+                        existing_idempotent.logical_path != normalized_path
+                        or existing_idempotent.sha256 != staged_upload.sha256
+                        or existing_idempotent.size_bytes != staged_upload.size_bytes
+                    ):
+                        raise ConflictError(
+                            "output artifact idempotency key was already used for different content"
+                        )
+                    return _to_summary(existing_idempotent)
+
+            existing = await self._artifact_repository.get_artifact_by_attempt_role_and_path(
+                attempt_id=attempt_id,
+                role=ArtifactRole.OUTPUT,
+                logical_path=normalized_path,
+            )
+            if existing is not None:
+                raise ConflictError("output artifact logical_path already exists for attempt")
+
+            summary = await self._store_staged_artifact(
+                job_id=attempt.job_id,
+                attempt_id=attempt_id,
+                role=ArtifactRole.OUTPUT,
+                logical_path=normalized_path,
+                content_type=content_type,
+                staged_upload=staged_upload,
+                actor_type="worker",
+                actor_id=str(worker.id),
+                idempotency_key=idempotency_key,
+            )
+            return summary
+        finally:
+            staged_upload.cleanup()
 
     async def list_job_artifacts(self, *, job_id: uuid.UUID) -> list[ArtifactSummary]:
         job = await self._artifact_repository.get_job(job_id)
@@ -247,14 +277,44 @@ class ArtifactService:
         actor_type: str,
         actor_id: str,
     ) -> ArtifactSummary:
+        staged_upload = _stage_stream(file_stream=file_stream, max_size_bytes=max_size_bytes)
+        try:
+            return await self._store_staged_artifact(
+                job_id=job_id,
+                attempt_id=attempt_id,
+                role=role,
+                logical_path=logical_path,
+                content_type=content_type,
+                staged_upload=staged_upload,
+                actor_type=actor_type,
+                actor_id=actor_id,
+                idempotency_key=None,
+            )
+        finally:
+            staged_upload.cleanup()
+
+    async def _store_staged_artifact(
+        self,
+        *,
+        job_id: uuid.UUID,
+        attempt_id: uuid.UUID | None,
+        role: ArtifactRole,
+        logical_path: str,
+        content_type: str,
+        staged_upload: _StagedUpload,
+        actor_type: str,
+        actor_id: str,
+        idempotency_key: str | None,
+    ) -> ArtifactSummary:
         storage_key = uuid.uuid4().hex
         try:
-            stored = self._artifact_store.write_stream(
-                storage_key=storage_key,
-                stream=file_stream,
-                max_size_bytes=max_size_bytes,
-            )
-        except ValueError as exc:
+            with staged_upload.path.open("rb") as staged_stream:
+                stored = self._artifact_store.write_stream(
+                    storage_key=storage_key,
+                    stream=staged_stream,
+                    max_size_bytes=staged_upload.size_bytes,
+                )
+        except ValueError as exc:  # pragma: no cover
             raise PayloadTooLargeError(str(exc)) from exc
 
         artifact: JobArtifact | None = None
@@ -268,6 +328,7 @@ class ArtifactService:
                 content_type=content_type,
                 size_bytes=stored.size_bytes,
                 sha256=stored.sha256,
+                idempotency_key=idempotency_key,
                 metadata_json={},
             )
             self._session.add(
@@ -334,6 +395,17 @@ def _normalize_logical_path(logical_path: str) -> str:
     return normalized
 
 
+@dataclass(frozen=True)
+class _StagedUpload:
+    path: Path
+    size_bytes: int
+    sha256: str
+
+    def cleanup(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.path)
+
+
 def _to_summary(artifact: JobArtifact) -> ArtifactSummary:
     return ArtifactSummary(
         artifact_id=artifact.id,
@@ -349,6 +421,27 @@ def _to_summary(artifact: JobArtifact) -> ArtifactSummary:
 
 
 def _hash_token(token: str) -> str:
-    import hashlib
-
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _stage_stream(*, file_stream: BinaryIO, max_size_bytes: int) -> _StagedUpload:
+    temp_file = tempfile.NamedTemporaryFile(prefix="artifact-stage-", delete=False)
+    temp_path = Path(temp_file.name)
+    digest = hashlib.sha256()
+    total_size = 0
+    try:
+        with temp_file:
+            while True:
+                chunk = file_stream.read(64 * 1024)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > max_size_bytes:
+                    raise PayloadTooLargeError("artifact exceeds configured size limit")
+                digest.update(chunk)
+                temp_file.write(chunk)
+        return _StagedUpload(path=temp_path, size_bytes=total_size, sha256=digest.hexdigest())
+    except Exception:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp_path)
+        raise

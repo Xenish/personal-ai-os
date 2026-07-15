@@ -71,6 +71,46 @@ class Settings(BaseSettings):
         default=10 * 1024 * 1024,
         alias="ARTIFACT_MAX_OUTPUT_TOTAL_SIZE_BYTES",
     )
+    sandbox_image_reference: str = Field(
+        default=(
+            "registry.example.com/personal-ai-os/python-safe-offline"
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ),
+        alias="SANDBOX_IMAGE_REFERENCE",
+    )
+    sandbox_timeout_seconds: int = Field(default=30, alias="SANDBOX_TIMEOUT_SECONDS", gt=0)
+    sandbox_memory_mb: int = Field(default=256, alias="SANDBOX_MEMORY_MB", gt=0)
+    sandbox_cpu_limit: float = Field(default=1.0, alias="SANDBOX_CPU_LIMIT", gt=0)
+    sandbox_pid_limit: int = Field(default=128, alias="SANDBOX_PID_LIMIT", gt=0)
+    sandbox_tmpfs_size_mb: int = Field(default=64, alias="SANDBOX_TMPFS_SIZE_MB", gt=0)
+    sandbox_stdout_preview_limit_bytes: int = Field(
+        default=16 * 1024,
+        alias="SANDBOX_STDOUT_PREVIEW_LIMIT_BYTES",
+        ge=0,
+    )
+    sandbox_stderr_preview_limit_bytes: int = Field(
+        default=16 * 1024,
+        alias="SANDBOX_STDERR_PREVIEW_LIMIT_BYTES",
+        ge=0,
+    )
+    sandbox_workspace_root: str = Field(
+        default=".data/sandbox-workspaces",
+        alias="SANDBOX_WORKSPACE_ROOT",
+    )
+    sandbox_allow_mutable_image_test_override: bool = Field(
+        default=False,
+        alias="SANDBOX_ALLOW_MUTABLE_IMAGE_TEST_OVERRIDE",
+    )
+    python_script_max_argument_count: int = Field(
+        default=32,
+        alias="PYTHON_SCRIPT_MAX_ARGUMENT_COUNT",
+        ge=0,
+    )
+    python_script_max_argument_length: int = Field(
+        default=1024,
+        alias="PYTHON_SCRIPT_MAX_ARGUMENT_LENGTH",
+        ge=1,
+    )
     worker_degraded_after_seconds: int = Field(
         default=45,
         alias="WORKER_DEGRADED_AFTER_SECONDS",

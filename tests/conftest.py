@@ -34,6 +34,24 @@ def configure_test_environment() -> None:
     os.environ.setdefault("ARTIFACT_MAX_OUTPUT_FILE_SIZE_BYTES", str(5 * 1024 * 1024))
     os.environ.setdefault("ARTIFACT_MAX_OUTPUT_ARTIFACT_COUNT", "10")
     os.environ.setdefault("ARTIFACT_MAX_OUTPUT_TOTAL_SIZE_BYTES", str(10 * 1024 * 1024))
+    os.environ.setdefault(
+        "SANDBOX_IMAGE_REFERENCE",
+        (
+            "registry.example.com/personal-ai-os/python-safe-offline"
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        ),
+    )
+    os.environ.setdefault("SANDBOX_TIMEOUT_SECONDS", "30")
+    os.environ.setdefault("SANDBOX_MEMORY_MB", "256")
+    os.environ.setdefault("SANDBOX_CPU_LIMIT", "1")
+    os.environ.setdefault("SANDBOX_PID_LIMIT", "128")
+    os.environ.setdefault("SANDBOX_TMPFS_SIZE_MB", "64")
+    os.environ.setdefault("SANDBOX_STDOUT_PREVIEW_LIMIT_BYTES", str(16 * 1024))
+    os.environ.setdefault("SANDBOX_STDERR_PREVIEW_LIMIT_BYTES", str(16 * 1024))
+    os.environ.setdefault("SANDBOX_WORKSPACE_ROOT", ".data/test-sandbox-workspaces")
+    os.environ.setdefault("SANDBOX_ALLOW_MUTABLE_IMAGE_TEST_OVERRIDE", "true")
+    os.environ.setdefault("PYTHON_SCRIPT_MAX_ARGUMENT_COUNT", "32")
+    os.environ.setdefault("PYTHON_SCRIPT_MAX_ARGUMENT_LENGTH", "1024")
     os.environ.setdefault("WORKER_HEARTBEAT_INTERVAL_SECONDS", "15")
     os.environ.setdefault("WORKER_DEGRADED_AFTER_SECONDS", "45")
     os.environ.setdefault("WORKER_OFFLINE_AFTER_SECONDS", "90")

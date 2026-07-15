@@ -83,6 +83,7 @@ class FakeApiClient:
         error_code: str,
         error_message: str,
         retryable: bool,
+        result: dict[str, Any] | None = None,
     ) -> None:
         self.failed_attempts.append(
             {
@@ -91,12 +92,19 @@ class FakeApiClient:
                 "error_code": error_code,
                 "error_message": error_message,
                 "retryable": retryable,
+                "result": result,
             }
         )
 
 
 class InvalidPayloadHandler:
-    async def execute(self, payload: dict[str, Any], worker_id: str) -> dict[str, Any]:
+    async def execute(
+        self,
+        claimed_job: ClaimedJob,
+        worker_id: str,
+        cancellation_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        del claimed_job, worker_id, cancellation_event
         raise JobExecutionError(
             error_code="INVALID_ECHO_PAYLOAD",
             error_message="echo payload must include a string message",
@@ -108,10 +116,16 @@ class SlowHandler:
     def __init__(self, delay_seconds: float = 0.05) -> None:
         self._delay_seconds = delay_seconds
 
-    async def execute(self, payload: dict[str, Any], worker_id: str) -> dict[str, Any]:
+    async def execute(
+        self,
+        claimed_job: ClaimedJob,
+        worker_id: str,
+        cancellation_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        del cancellation_event
         await asyncio.sleep(self._delay_seconds)
         return {
-            "message": payload["message"],
+            "message": claimed_job.payload["message"],
             "worker_id": worker_id,
             "executed_at": datetime.now(UTC).isoformat(),
         }
@@ -120,7 +134,19 @@ class SlowHandler:
 async def test_echo_job_handler_returns_expected_result() -> None:
     handler = EchoJobHandler(executed_at_provider=lambda: datetime(2026, 7, 14, tzinfo=UTC))
 
-    result = await handler.execute({"message": "merhaba"}, "worker-123")
+    result = await handler.execute(
+        ClaimedJob(
+            job_id=uuid.uuid4(),
+            attempt_id=uuid.uuid4(),
+            job_type="echo",
+            payload={"message": "merhaba"},
+            lease_token="lease-token",
+            lease_expires_at=datetime.now(UTC),
+            attempt_number=1,
+        ),
+        "worker-123",
+        asyncio.Event(),
+    )
 
     assert result == {
         "message": "merhaba",
@@ -133,7 +159,19 @@ async def test_echo_job_handler_rejects_invalid_payload() -> None:
     handler = EchoJobHandler()
 
     with pytest.raises(JobExecutionError) as exc_info:
-        await handler.execute({"message": 123}, "worker-123")
+        await handler.execute(
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=uuid.uuid4(),
+                job_type="echo",
+                payload={"message": 123},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            ),
+            "worker-123",
+            asyncio.Event(),
+        )
 
     assert exc_info.value.error_code == "INVALID_ECHO_PAYLOAD"
     assert exc_info.value.retryable is False
@@ -178,7 +216,11 @@ async def test_worker_runtime_fails_unsupported_job_type(settings: Settings) -> 
 
 
 def test_worker_runtime_builds_expected_heartbeat_payload(settings: Settings) -> None:
-    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, FakeApiClient()))
+    runtime = WorkerRuntime(
+        settings=settings,
+        api_client=cast(Any, FakeApiClient()),
+        handlers={"echo": EchoJobHandler()},
+    )
 
     payload = runtime.build_worker_heartbeat_payload()
 
@@ -186,6 +228,7 @@ def test_worker_runtime_builds_expected_heartbeat_payload(settings: Settings) ->
         "status": "idle",
         "active_attempt_id": None,
         "supported_job_types": ["echo"],
+        "effective_capabilities": [],
     }
 
 
@@ -211,7 +254,9 @@ async def test_worker_runtime_lease_renewal_calls_attempt_renew(settings: Settin
         lease_token=claimed_job.lease_token,
         job_type=claimed_job.job_type,
     )
-    lease_task = asyncio.create_task(runtime._lease_renewal_loop(claimed_job, active_attempt))
+    lease_task = asyncio.create_task(
+        runtime._lease_renewal_loop(claimed_job, active_attempt, asyncio.Event())
+    )
 
     while not api_client.renewed_attempts:
         await asyncio.sleep(0)
@@ -320,7 +365,7 @@ async def test_worker_runtime_graceful_shutdown_stops_new_claims(settings: Setti
     assert api_client.claim_calls == 0
 
 
-async def test_worker_runtime_finishes_running_job_after_shutdown_request(
+async def test_worker_runtime_shutdown_does_not_complete_running_job(
     settings: Settings,
 ) -> None:
     attempt_id = uuid.uuid4()
@@ -349,5 +394,6 @@ async def test_worker_runtime_finishes_running_job_after_shutdown_request(
     processed = await execution_task
 
     assert processed is True
-    assert len(api_client.completed_attempts) == 1
+    assert api_client.completed_attempts == []
+    assert api_client.failed_attempts == []
     assert api_client.claim_calls == 1

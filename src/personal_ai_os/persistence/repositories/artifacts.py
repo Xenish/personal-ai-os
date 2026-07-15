@@ -24,6 +24,7 @@ class ArtifactRepository:
         content_type: str,
         size_bytes: int,
         sha256: str,
+        idempotency_key: str | None,
         metadata_json: dict[str, object],
     ) -> JobArtifact:
         artifact = JobArtifact(
@@ -35,6 +36,7 @@ class ArtifactRepository:
             content_type=content_type,
             size_bytes=size_bytes,
             sha256=sha256,
+            idempotency_key=idempotency_key,
             metadata_json=metadata_json,
         )
         self._session.add(artifact)
@@ -98,6 +100,22 @@ class ArtifactRepository:
             .where(JobArtifact.attempt_id == attempt_id)
             .where(JobArtifact.role == role)
             .where(JobArtifact.logical_path == logical_path)
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_output_artifact_by_attempt_and_idempotency_key(
+        self,
+        *,
+        attempt_id: uuid.UUID,
+        idempotency_key: str,
+    ) -> JobArtifact | None:
+        stmt = (
+            select(JobArtifact)
+            .where(JobArtifact.attempt_id == attempt_id)
+            .where(JobArtifact.role == ArtifactRole.OUTPUT)
+            .where(JobArtifact.idempotency_key == idempotency_key)
             .limit(1)
         )
         result = await self._session.execute(stmt)

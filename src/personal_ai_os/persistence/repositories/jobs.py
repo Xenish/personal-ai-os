@@ -85,8 +85,10 @@ class JobRepository:
         self,
         *,
         job_type: str,
+        state: JobState,
         priority: int,
         payload: dict[str, object],
+        execution_profile: str | None,
         required_capabilities: list[str],
         required_trust_level: object,
         max_attempts: int,
@@ -94,9 +96,10 @@ class JobRepository:
     ) -> Job:
         job = Job(
             job_type=job_type,
-            state=JobState.QUEUED,
+            state=state,
             priority=priority,
             payload=payload,
+            execution_profile=execution_profile,
             required_capabilities=required_capabilities,
             required_trust_level=required_trust_level,
             max_attempts=max_attempts,

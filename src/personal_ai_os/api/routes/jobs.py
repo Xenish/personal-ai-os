@@ -12,12 +12,18 @@ from personal_ai_os.api.dependencies import (
     require_admin_token,
     require_current_worker,
 )
-from personal_ai_os.application.errors import AuthorizationError, ConflictError, NotFoundError
+from personal_ai_os.application.errors import (
+    AuthorizationError,
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+)
 from personal_ai_os.application.services.jobs import (
     AttemptLeaseRenewalResult,
     AttemptTerminalResult,
     ClaimedJob,
     CreatedJob,
+    JobDetail,
     JobLeasingService,
 )
 from personal_ai_os.domain.jobs.types import JobAttemptState, JobState
@@ -28,7 +34,7 @@ from personal_ai_os.persistence.models.workers import Worker
 class CreateJobRequest(BaseModel):
     job_type: str = Field(min_length=1, max_length=100)
     priority: int = 0
-    payload: dict[str, Any]
+    payload: dict[str, Any] = Field(default_factory=dict)
     required_capabilities: list[str] = Field(default_factory=list)
     required_trust_level: TrustLevel = TrustLevel.STANDARD
     max_attempts: int = Field(default=3, ge=1)
@@ -38,9 +44,33 @@ class CreateJobRequest(BaseModel):
 class CreateJobResponse(BaseModel):
     job_id: uuid.UUID
     state: JobState
+    job_type: str
     priority: int
     available_at: datetime
     created_at: datetime
+
+
+class JobDetailResponse(BaseModel):
+    job_id: uuid.UUID
+    job_type: str
+    state: JobState
+    priority: int
+    payload: dict[str, Any]
+    result: dict[str, Any] | None
+    execution_profile: str | None
+    required_capabilities: list[str]
+    required_trust_level: TrustLevel
+    max_attempts: int
+    available_at: datetime
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+
+
+class EnqueuePythonScriptJobRequest(BaseModel):
+    schema_version: int = Field(ge=1)
+    script_artifact_id: uuid.UUID
+    arguments: list[str] = Field(default_factory=list)
 
 
 class ClaimJobResponse(BaseModel):
@@ -72,6 +102,7 @@ class AttemptFailRequest(BaseModel):
     error_code: str = Field(min_length=1, max_length=100)
     error_message: str = Field(min_length=1)
     retryable: bool = True
+    result: dict[str, Any] | None = None
 
 
 class AttemptTerminalResponse(BaseModel):
@@ -94,16 +125,61 @@ async def create_job(
     payload: CreateJobRequest,
     service: Annotated[JobLeasingService, Depends(get_job_leasing_service)],
 ) -> CreateJobResponse:
-    result = await service.create_job(
-        job_type=payload.job_type,
-        priority=payload.priority,
-        payload=payload.payload,
-        required_capabilities=payload.required_capabilities,
-        required_trust_level=payload.required_trust_level,
-        max_attempts=payload.max_attempts,
-        available_at=payload.available_at,
-    )
+    try:
+        result = await service.create_job(
+            job_type=payload.job_type,
+            priority=payload.priority,
+            payload=payload.payload,
+            required_capabilities=payload.required_capabilities,
+            required_trust_level=payload.required_trust_level,
+            max_attempts=payload.max_attempts,
+            available_at=payload.available_at,
+        )
+    except InvalidRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return _create_job_response(result)
+
+
+@router.post(
+    "/jobs/{job_id}/enqueue",
+    response_model=JobDetailResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def enqueue_python_script_job(
+    job_id: uuid.UUID,
+    payload: EnqueuePythonScriptJobRequest,
+    service: Annotated[JobLeasingService, Depends(get_job_leasing_service)],
+) -> JobDetailResponse:
+    try:
+        result = await service.enqueue_python_script_job(
+            job_id=job_id,
+            script_artifact_id=payload.script_artifact_id,
+            schema_version=payload.schema_version,
+            arguments=payload.arguments,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (ConflictError, AuthorizationError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _job_detail_response(result)
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=JobDetailResponse,
+    dependencies=[Depends(require_admin_token)],
+)
+async def get_job(
+    job_id: uuid.UUID,
+    service: Annotated[JobLeasingService, Depends(get_job_leasing_service)],
+) -> JobDetailResponse:
+    try:
+        result = await service.get_job(job_id=job_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _job_detail_response(result)
 
 
 @router.post("/workers/me/jobs/claim", response_model=ClaimJobResponse)
@@ -193,6 +269,7 @@ async def fail_attempt(
             error_code=payload.error_code,
             error_message=payload.error_message,
             retryable=payload.retryable,
+            result=payload.result,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -207,9 +284,29 @@ def _create_job_response(result: CreatedJob) -> CreateJobResponse:
     return CreateJobResponse(
         job_id=result.job_id,
         state=result.state,
+        job_type=result.job_type,
         priority=result.priority,
         available_at=result.available_at,
         created_at=result.created_at,
+    )
+
+
+def _job_detail_response(result: JobDetail) -> JobDetailResponse:
+    return JobDetailResponse(
+        job_id=result.job_id,
+        job_type=result.job_type,
+        state=result.state,
+        priority=result.priority,
+        payload=result.payload,
+        result=result.result,
+        execution_profile=result.execution_profile,
+        required_capabilities=result.required_capabilities,
+        required_trust_level=result.required_trust_level,
+        max_attempts=result.max_attempts,
+        available_at=result.available_at,
+        created_at=result.created_at,
+        started_at=result.started_at,
+        completed_at=result.completed_at,
     )
 
 

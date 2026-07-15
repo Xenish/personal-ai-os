@@ -119,6 +119,7 @@ async def upload_output_artifact(
     worker: Annotated[Worker, Depends(require_current_worker)],
     service: Annotated[ArtifactService, Depends(get_artifact_service)],
     x_lease_token: Annotated[str | None, Header()] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ArtifactSummaryResponse:
     if x_lease_token is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing lease token")
@@ -130,6 +131,7 @@ async def upload_output_artifact(
             logical_path=logical_path,
             content_type=upload.content_type or "application/octet-stream",
             file_stream=upload.file,
+            idempotency_key=idempotency_key,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
