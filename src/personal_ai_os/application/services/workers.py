@@ -23,7 +23,9 @@ class WorkerSummary:
     display_name: str
     state: WorkerState
     trust_level: TrustLevel
-    capabilities: list[str]
+    reported_capabilities: list[str]
+    approved_capabilities: list[str]
+    effective_capabilities: list[str]
     allowed_job_types: list[str]
     max_concurrent_jobs: int
     public_key: str | None
@@ -31,6 +33,7 @@ class WorkerSummary:
     created_at: datetime
     approved_at: datetime | None
     disabled_at: datetime | None
+    agent_version: str | None
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,7 @@ class WorkerRegistryService:
         worker.allowed_job_types = allowed_job_types
         worker.max_concurrent_jobs = max_concurrent_jobs
         worker.approved_at = datetime.now(UTC)
+        worker.approved_capabilities = list(worker.capabilities)
 
         token = secrets.token_urlsafe(32)
         issued_at = datetime.now(UTC)
@@ -300,7 +304,9 @@ def _to_summary(worker: Worker) -> WorkerSummary:
         display_name=worker.display_name,
         state=worker.state,
         trust_level=worker.trust_level,
-        capabilities=list(worker.capabilities),
+        reported_capabilities=list(worker.capabilities),
+        approved_capabilities=list(worker.approved_capabilities),
+        effective_capabilities=sorted(set(worker.capabilities) & set(worker.approved_capabilities)),
         allowed_job_types=list(worker.allowed_job_types),
         max_concurrent_jobs=worker.max_concurrent_jobs,
         public_key=worker.public_key,
@@ -308,4 +314,5 @@ def _to_summary(worker: Worker) -> WorkerSummary:
         created_at=worker.created_at,
         approved_at=worker.approved_at,
         disabled_at=worker.disabled_at,
+        agent_version=worker.agent_version,
     )

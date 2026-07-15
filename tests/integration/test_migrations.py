@@ -12,7 +12,7 @@ from sqlalchemy.engine import URL, make_url
 
 from personal_ai_os.settings import Settings
 
-EXPECTED_HEAD = "0006_python_script_job_v1"
+EXPECTED_HEAD = "0007_operator_control_api_v1"
 EXPECTED_TABLES = {
     "alembic_version",
     "approvals",
@@ -23,6 +23,7 @@ EXPECTED_TABLES = {
     "jobs",
     "worker_credentials",
     "worker_heartbeats",
+    "worker_pairings",
     "workers",
 }
 EXPECTED_JOB_ATTEMPT_STATES = [
@@ -106,8 +107,8 @@ def test_single_step_round_trip_is_reversible(
 
     _run_alembic(alembic_url, "upgrade", "head")
     _run_alembic(alembic_url, "downgrade", "-1")
-    assert _run_alembic(alembic_url, "current") == "0005_artifact_service_v1"
-    _assert_python_script_job_schema_absent(database_dsn)
+    assert _run_alembic(alembic_url, "current") == "0006_python_script_job_v1"
+    _assert_operator_control_api_schema_absent(database_dsn)
     _run_alembic(alembic_url, "upgrade", "head")
     _assert_schema_at_head(database_dsn)
 
@@ -260,6 +261,7 @@ def _assert_schema_at_base(database_dsn: str) -> None:
                     'job_attempt_state',
                     'job_state',
                     'worker_state',
+                    'worker_pairing_state',
                     'trust_level',
                     'approval_state'
                   )
@@ -315,41 +317,41 @@ def _assert_artifact_service_schema_absent(database_dsn: str) -> None:
     asyncio.run(inner())
 
 
-def _assert_python_script_job_schema_absent(database_dsn: str) -> None:
+def _assert_operator_control_api_schema_absent(database_dsn: str) -> None:
     import asyncio
 
     async def inner() -> None:
         conn = await asyncpg.connect(database_dsn)
         try:
-            job_columns = await conn.fetch(
+            worker_columns = await conn.fetch(
                 """
                 SELECT column_name
                 FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'jobs'
+                WHERE table_schema = 'public' AND table_name = 'workers'
                 """
             )
-            job_column_names = {row["column_name"] for row in job_columns}
-            assert "execution_profile" not in job_column_names
+            worker_column_names = {row["column_name"] for row in worker_columns}
+            assert "approved_capabilities" not in worker_column_names
+            assert "agent_version" not in worker_column_names
 
-            artifact_columns = await conn.fetch(
+            pairing_tables = await conn.fetch(
                 """
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_schema = 'public' AND table_name = 'job_artifacts'
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public' AND tablename = 'worker_pairings'
                 """
             )
-            artifact_column_names = {row["column_name"] for row in artifact_columns}
-            assert "idempotency_key" not in artifact_column_names
+            assert pairing_tables == []
 
-            indexes = await conn.fetch(
+            pairing_enum = await conn.fetch(
                 """
-                SELECT indexname
-                FROM pg_indexes
-                WHERE schemaname = 'public'
-                  AND indexname = 'uq_job_artifacts_output_attempt_idempotency_key'
+                SELECT typname
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = 'public' AND typname = 'worker_pairing_state'
                 """
             )
-            assert indexes == []
+            assert pairing_enum == []
         finally:
             await conn.close()
 
@@ -370,9 +372,19 @@ async def _assert_partial_index_behavior(database_dsn: str) -> None:
             """
             INSERT INTO workers (
                 id, display_name, public_key, state, trust_level, capabilities,
-                allowed_job_types, max_concurrent_jobs
+                approved_capabilities, allowed_job_types, max_concurrent_jobs
             )
-            VALUES ($1, 'worker-a', NULL, 'online', 'standard', '[]'::jsonb, '[]'::jsonb, 1)
+            VALUES (
+                $1,
+                'worker-a',
+                NULL,
+                'online',
+                'standard',
+                '[]'::jsonb,
+                '[]'::jsonb,
+                '[]'::jsonb,
+                1
+            )
             """,
             worker_id,
         )

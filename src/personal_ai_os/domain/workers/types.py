@@ -12,6 +12,13 @@ class WorkerState(StrEnum):
     REVOKED = "revoked"
 
 
+class WorkerPairingState(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+
+
 class TrustLevel(StrEnum):
     LOW = "low"
     STANDARD = "standard"

@@ -120,6 +120,15 @@ class JobRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def cancel_job_if_cancellable(self, job_id: uuid.UUID) -> Job | None:
+        job = await self.get_job_for_update(job_id)
+        if job is None:
+            return None
+        if job.state in {JobState.CREATED, JobState.QUEUED}:
+            job.state = JobState.CANCELLED
+            job.completed_at = datetime.now(UTC)
+        return job
+
     async def count_active_attempts_for_worker(self, worker_id: uuid.UUID) -> int:
         stmt = select(func.count(JobAttempt.id)).where(
             JobAttempt.worker_id == worker_id,
@@ -494,6 +503,9 @@ class JobRepository:
         return worker
 
     async def _select_claimable_job_id(self, worker: Worker) -> uuid.UUID | None:
+        effective_capabilities = sorted(
+            set(worker.capabilities) & set(worker.approved_capabilities)
+        )
         stmt = text(
             """
             SELECT id
@@ -513,7 +525,7 @@ class JobRepository:
             {
                 "allowed_job_types": worker.allowed_job_types,
                 "worker_trust_level": worker.trust_level.value,
-                "worker_capabilities": json.dumps(worker.capabilities),
+                "worker_capabilities": json.dumps(effective_capabilities),
             },
         )
         value = result.scalar_one_or_none()

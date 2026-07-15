@@ -10,6 +10,10 @@ def configure_test_environment() -> None:
     os.environ.setdefault("APP_ENV", "test")
     os.environ.setdefault("ADMIN_API_TOKEN", "test-admin-token")
     os.environ.setdefault("CORE_API_BASE_URL", "http://testserver")
+    os.environ.setdefault("ALLOWED_HOSTS", "")
+    os.environ.setdefault("CORS_ALLOWED_ORIGINS", "")
+    os.environ.setdefault("TRUSTED_PROXY_COUNT", "0")
+    os.environ.setdefault("LOG_LEVEL", "INFO")
     os.environ.setdefault("WORKER_ID", "00000000-0000-0000-0000-000000000000")
     os.environ.setdefault("WORKER_BEARER_TOKEN", "test-worker-token")
     os.environ.setdefault(
@@ -20,6 +24,9 @@ def configure_test_environment() -> None:
         "ALEMBIC_DATABASE_URL",
         "postgresql+asyncpg://personal_ai_os:change_me@127.0.0.1:5433/personal_ai_os",
     )
+    os.environ.setdefault("DB_POOL_SIZE", "5")
+    os.environ.setdefault("DB_MAX_OVERFLOW", "10")
+    os.environ.setdefault("DB_POOL_TIMEOUT_SECONDS", "30")
     os.environ.setdefault("JOB_LEASE_SECONDS", "60")
     os.environ.setdefault("JOB_LEASE_RENEW_INTERVAL_SECONDS", "20")
     os.environ.setdefault("JOB_RETRY_DELAY_SECONDS", "5")

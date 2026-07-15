@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: personal_ai_os
+          POSTGRES_USER: personal_ai_os
+          POSTGRES_PASSWORD: change_me
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U personal_ai_os -d personal_ai_os"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      APP_ENV: test
+      ADMIN_API_TOKEN: test-admin-token
+      CORE_API_BASE_URL: http://testserver
+      DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@127.0.0.1:5433/personal_ai_os
+      ALEMBIC_DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@127.0.0.1:5433/personal_ai_os
+      ARTIFACT_STORAGE_ROOT: .data/test-artifacts
+      SANDBOX_WORKSPACE_ROOT: .data/test-sandbox-workspaces
+      SANDBOX_ALLOW_MUTABLE_IMAGE_TEST_OVERRIDE: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.11.28"
+      - run: uv sync --frozen
+      - run: uv run pytest
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy apps src
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: chmod +x scripts/smoke_test_containers.sh
+      - run: ./scripts/smoke_test_containers.sh
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dockerfile lint
+        run: docker run --rm -i hadolint/hadolint < deploy/docker/Dockerfile
+      - name: Secret scan
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --no-banner
+      - name: Filesystem dependency scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "0"

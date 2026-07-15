@@ -28,10 +28,17 @@ class ArtifactStore(Protocol):
 
     def delete(self, storage_key: str) -> None: ...
 
+    @property
+    def root_path(self) -> Path: ...
+
 
 class LocalFilesystemArtifactStore:
     def __init__(self, root: str | Path) -> None:
-        self._root = Path(root)
+        self._root = Path(root).expanduser()
+
+    @property
+    def root_path(self) -> Path:
+        return self._root
 
     def write_stream(
         self,

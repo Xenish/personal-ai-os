@@ -22,6 +22,7 @@ async def test_core_tables_exist(settings: Settings) -> None:
         "jobs",
         "worker_credentials",
         "worker_heartbeats",
+        "worker_pairings",
         "workers",
     }.issubset(table_names)
 
@@ -44,8 +45,10 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "state",
         "trust_level",
         "capabilities",
+        "approved_capabilities",
         "allowed_job_types",
         "max_concurrent_jobs",
+        "agent_version",
         "last_heartbeat_at",
         "created_at",
         "approved_at",

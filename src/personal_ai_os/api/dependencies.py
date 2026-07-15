@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from personal_ai_os.application.errors import AuthorizationError, NotFoundError
 from personal_ai_os.application.services.artifacts import ArtifactService
 from personal_ai_os.application.services.jobs import JobLeasingService
+from personal_ai_os.application.services.operator import OperatorService
+from personal_ai_os.application.services.worker_pairings import WorkerPairingService
 from personal_ai_os.application.services.workers import WorkerRegistryService
 from personal_ai_os.artifacts.store import ArtifactStore
 from personal_ai_os.persistence.db import DatabaseSessionFactory
@@ -58,11 +60,25 @@ async def get_artifact_service(
     return ArtifactService(session=session, settings=settings, artifact_store=artifact_store)
 
 
+async def get_operator_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> OperatorService:
+    return OperatorService(session=session, settings=settings)
+
+
+async def get_worker_pairing_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> WorkerPairingService:
+    return WorkerPairingService(session=session, settings=settings)
+
+
 async def require_admin_token(
     settings: Annotated[Settings, Depends(get_settings)],
     x_admin_token: Annotated[str | None, Header()] = None,
 ) -> None:
-    if x_admin_token != settings.admin_api_token:
+    if x_admin_token != settings.admin_api_token_value:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid admin token",

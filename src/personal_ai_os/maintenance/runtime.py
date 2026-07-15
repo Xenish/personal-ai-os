@@ -31,7 +31,7 @@ class MaintenanceRuntime:
         sleep_func: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._settings = settings
-        self._db_factory = db_factory or DatabaseSessionFactory(settings.database_url)
+        self._db_factory = db_factory or DatabaseSessionFactory(settings)
         self._sleep = sleep_func or asyncio.sleep
         self._running = True
         self._shutdown_requested = asyncio.Event()

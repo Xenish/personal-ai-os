@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from personal_ai_os.api.dependencies import (
     get_worker_registry_service,
@@ -42,13 +42,13 @@ class WorkerHeartbeatRequest(BaseModel):
 
 
 class WorkerSummaryResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     worker_id: uuid.UUID
     display_name: str
     state: WorkerState
     trust_level: TrustLevel
     capabilities: list[str]
+    approved_capabilities: list[str] = Field(default_factory=list)
+    effective_capabilities: list[str] = Field(default_factory=list)
     allowed_job_types: list[str]
     max_concurrent_jobs: int
     public_key: str | None
@@ -56,6 +56,7 @@ class WorkerSummaryResponse(BaseModel):
     created_at: datetime
     approved_at: datetime | None
     disabled_at: datetime | None
+    agent_version: str | None = None
 
 
 class WorkerApproveResponse(BaseModel):
@@ -114,7 +115,7 @@ async def approve_worker(
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return WorkerApproveResponse(
-        worker=WorkerSummaryResponse.model_validate(result.worker),
+        worker=_worker_summary_response(result.worker),
         credential_token=result.credential_token,
         credential_issued_at=result.credential_issued_at,
     )
@@ -154,7 +155,7 @@ async def list_workers(
     trust_level: Annotated[TrustLevel | None, Query()] = None,
 ) -> list[WorkerSummaryResponse]:
     workers = await service.list_workers(state=state, trust_level=trust_level)
-    return [WorkerSummaryResponse.model_validate(worker) for worker in workers]
+    return [_worker_summary_response(worker) for worker in workers]
 
 
 @router.get(
@@ -170,7 +171,7 @@ async def get_worker(
         worker = await service.get_worker(worker_id=worker_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return WorkerSummaryResponse.model_validate(worker)
+    return _worker_summary_response(worker)
 
 
 @router.post(
@@ -188,7 +189,7 @@ async def drain_worker(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return WorkerSummaryResponse.model_validate(worker)
+    return _worker_summary_response(worker)
 
 
 @router.post(
@@ -206,4 +207,24 @@ async def revoke_worker(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    return WorkerSummaryResponse.model_validate(worker)
+    return _worker_summary_response(worker)
+
+
+def _worker_summary_response(worker: Any) -> WorkerSummaryResponse:
+    return WorkerSummaryResponse(
+        worker_id=worker.worker_id,
+        display_name=worker.display_name,
+        state=worker.state,
+        trust_level=worker.trust_level,
+        capabilities=list(worker.reported_capabilities),
+        approved_capabilities=list(worker.approved_capabilities),
+        effective_capabilities=list(worker.effective_capabilities),
+        allowed_job_types=list(worker.allowed_job_types),
+        max_concurrent_jobs=worker.max_concurrent_jobs,
+        public_key=worker.public_key,
+        last_heartbeat_at=worker.last_heartbeat_at,
+        created_at=worker.created_at,
+        approved_at=worker.approved_at,
+        disabled_at=worker.disabled_at,
+        agent_version=worker.agent_version,
+    )

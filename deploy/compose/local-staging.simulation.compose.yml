@@ -1,0 +1,80 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: personal_ai_os
+      POSTGRES_USER: personal_ai_os
+      POSTGRES_PASSWORD: change_me
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U personal_ai_os -d personal_ai_os"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    volumes:
+      - local_staging_postgres:/var/lib/postgresql/data
+
+  migration:
+    extends:
+      file: ./staging.compose.yml
+      service: migration
+    profiles: ["migration"]
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ALEMBIC_DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ADMIN_API_TOKEN: local-staging-admin-token
+      CORE_API_BASE_URL: http://localhost:18000
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      TRUSTED_PROXY_COUNT: 0
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  core-api:
+    extends:
+      file: ./staging.compose.yml
+      service: core-api
+    environment:
+      APP_ENV: development
+      API_PORT: 8000
+      DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ALEMBIC_DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ADMIN_API_TOKEN: local-staging-admin-token
+      CORE_API_BASE_URL: http://localhost:18000
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      TRUSTED_PROXY_COUNT: 0
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    ports:
+      - "18000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  maintenance-agent:
+    extends:
+      file: ./staging.compose.yml
+      service: maintenance-agent
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ALEMBIC_DATABASE_URL: postgresql+asyncpg://personal_ai_os:change_me@postgres:5432/personal_ai_os
+      ADMIN_API_TOKEN: local-staging-admin-token
+      CORE_API_BASE_URL: http://localhost:18000
+      ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      TRUSTED_PROXY_COUNT: 0
+      ARTIFACT_STORAGE_ROOT: /var/lib/personal-ai-os/artifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      core-api:
+        condition: service_healthy
+
+volumes:
+  artifact_data:
+  local_staging_postgres:

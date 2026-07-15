@@ -6,8 +6,8 @@ from datetime import UTC, datetime
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
-from personal_ai_os.persistence.models.workers import Worker, WorkerCredential
+from personal_ai_os.domain.workers.types import TrustLevel, WorkerPairingState, WorkerState
+from personal_ai_os.persistence.models.workers import Worker, WorkerCredential, WorkerPairing
 
 
 class WorkerRepository:
@@ -16,6 +16,11 @@ class WorkerRepository:
 
     async def get_worker(self, worker_id: uuid.UUID) -> Worker | None:
         return await self._session.get(Worker, worker_id)
+
+    async def get_worker_for_update(self, worker_id: uuid.UUID) -> Worker | None:
+        stmt = select(Worker).where(Worker.id == worker_id).with_for_update()
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
 
     async def list_workers(
         self,
@@ -73,3 +78,52 @@ class WorkerRepository:
         revoked_at = datetime.now(UTC)
         for credential in credentials:
             credential.revoked_at = revoked_at
+
+    async def create_pairing(
+        self,
+        *,
+        pairing_code_hash: str,
+        expires_at: datetime,
+    ) -> WorkerPairing:
+        pairing = WorkerPairing(
+            pairing_code_hash=pairing_code_hash,
+            pairing_code_expires_at=expires_at,
+            state=WorkerPairingState.PENDING,
+        )
+        self._session.add(pairing)
+        await self._session.flush()
+        return pairing
+
+    async def get_pairing(self, pairing_id: uuid.UUID) -> WorkerPairing | None:
+        return await self._session.get(WorkerPairing, pairing_id)
+
+    async def get_pairing_for_update(self, pairing_id: uuid.UUID) -> WorkerPairing | None:
+        stmt = select(WorkerPairing).where(WorkerPairing.id == pairing_id).with_for_update()
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_pairing_by_code_hash_for_update(
+        self,
+        pairing_code_hash: str,
+    ) -> WorkerPairing | None:
+        stmt = (
+            select(WorkerPairing)
+            .where(WorkerPairing.pairing_code_hash == pairing_code_hash)
+            .with_for_update()
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_pairing_by_bootstrap_hash_for_update(
+        self,
+        pairing_id: uuid.UUID,
+        bootstrap_secret_hash: str,
+    ) -> WorkerPairing | None:
+        stmt = (
+            select(WorkerPairing)
+            .where(WorkerPairing.id == pairing_id)
+            .where(WorkerPairing.bootstrap_secret_hash == bootstrap_secret_hash)
+            .with_for_update()
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()

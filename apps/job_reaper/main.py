@@ -7,7 +7,7 @@ from personal_ai_os.settings import Settings
 
 async def _main() -> None:
     settings = Settings()
-    db_factory = DatabaseSessionFactory(settings.database_url)
+    db_factory = DatabaseSessionFactory(settings)
     try:
         async with db_factory.session() as session:
             service = JobLeasingService(session=session, settings=settings)
