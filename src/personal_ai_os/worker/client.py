@@ -8,7 +8,12 @@ from typing import Any
 
 import httpx
 
-from personal_ai_os.worker.errors import LeaseLostError
+from personal_ai_os.worker.errors import (
+    LeaseLostError,
+    WorkerAuthenticationError,
+    WorkerClaimConflictError,
+    WorkerTransientError,
+)
 
 
 @dataclass(frozen=True)
@@ -61,13 +66,13 @@ class CoreApiClient:
             f"/api/v1/workers/{self._worker_id}/heartbeat",
             json={"payload": payload},
         )
-        response.raise_for_status()
+        await _raise_for_worker_operation_response(response, operation="send_worker_heartbeat")
 
     async def claim_job(self) -> ClaimedJob | None:
         response = await self._client.post("/api/v1/workers/me/jobs/claim")
         if response.status_code == httpx.codes.NO_CONTENT:
             return None
-        response.raise_for_status()
+        await _raise_for_worker_operation_response(response, operation="claim_job")
         payload = response.json()
         return ClaimedJob(
             job_id=uuid.UUID(payload["job_id"]),
@@ -202,6 +207,44 @@ async def _raise_for_lease_bound_response(response: httpx.Response) -> None:
             detail = str(payload.get("detail", "lease no longer owned"))
         raise LeaseLostError(detail or "lease no longer owned")
     response.raise_for_status()
+
+
+async def _raise_for_worker_operation_response(
+    response: httpx.Response,
+    *,
+    operation: str,
+) -> None:
+    if response.status_code in {httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN}:
+        raise WorkerAuthenticationError(f"{operation} authentication failed")
+    if response.status_code == httpx.codes.CONFLICT:
+        raise WorkerClaimConflictError(_response_detail(response) or "worker operation conflicted")
+    if response.status_code in {
+        httpx.codes.REQUEST_TIMEOUT,
+        httpx.codes.TOO_MANY_REQUESTS,
+        httpx.codes.BAD_GATEWAY,
+        httpx.codes.SERVICE_UNAVAILABLE,
+        httpx.codes.GATEWAY_TIMEOUT,
+    }:
+        raise WorkerTransientError(
+            _response_detail(response) or "worker operation failed transiently"
+        )
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        if response.status_code >= 500:
+            raise WorkerTransientError(_response_detail(response) or str(exc)) from exc
+        raise
+
+
+def _response_detail(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if isinstance(payload, dict):
+        detail = payload.get("detail", "")
+        return str(detail)
+    return ""
 
 
 def _to_remote_artifact(payload: dict[str, Any]) -> RemoteArtifact:

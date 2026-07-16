@@ -27,8 +27,12 @@ create_artifact_manifest() {
 }
 
 main() {
+  local tmp_dir=""
+  local final_dir=""
+
   require_command docker
   require_command flock
+  require_command pg_dump
   require_command pg_restore
   load_env
   ensure_directories
@@ -38,16 +42,15 @@ main() {
   require_free_space "${HOST_BACKUPS_DIR}" "${MIN_BACKUP_FREE_SPACE_BYTES}" "backup directory"
 
   local timestamp
-  local tmp_dir
-  local final_dir
   timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
   tmp_dir="${HOST_BACKUPS_DIR}/.tmp-${timestamp}-$$"
   final_dir="${HOST_BACKUPS_DIR}/${timestamp}"
   mkdir -p "${tmp_dir}"
 
-  trap 'rm -rf "${tmp_dir}"' EXIT
+  trap '[ -n "${tmp_dir}" ] && rm -rf "${tmp_dir}"' EXIT
 
   compose up -d postgres >/dev/null
+  wait_for_postgres_ready
 
   postgres_exec 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --compress=9' > "${tmp_dir}/postgres.dump"
   pg_restore --list "${tmp_dir}/postgres.dump" >/dev/null

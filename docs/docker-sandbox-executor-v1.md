@@ -90,7 +90,12 @@ Digest-pinned image references:
 - support reproducible debugging
 - narrow supply-chain drift between review and execution
 
-For non-test execution, V1 requires `repository@sha256:<digest>`.
+For non-test execution, V1 requires either `repository@sha256:<digest>` or a local
+Docker image id in the form `sha256:<image-id>`.
+
+The local image id form exists for operator-built worker images that are loaded into
+the worker's Docker daemon without a registry push. It remains immutable and must be
+produced from a real local build, never a placeholder or invented digest.
 
 ## Why Docker Socket Mounting Is Forbidden
 

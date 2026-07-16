@@ -16,3 +16,15 @@ class JobExecutionError(Exception):
 
 class LeaseLostError(Exception):
     """Raised when a worker no longer owns a job attempt lease."""
+
+
+class WorkerAuthenticationError(Exception):
+    """Raised when worker authentication is rejected and retrying is unsafe."""
+
+
+class WorkerClaimConflictError(Exception):
+    """Raised when a job claim conflicts transiently with concurrent state."""
+
+
+class WorkerTransientError(Exception):
+    """Raised when a worker operation failed transiently and may be retried."""

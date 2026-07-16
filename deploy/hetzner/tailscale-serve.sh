@@ -14,7 +14,7 @@ main() {
   case "${action}" in
     configure)
       tailscale status --json >/dev/null
-      tailscale serve "http://127.0.0.1:${CORE_API_LOOPBACK_PORT}"
+      tailscale serve --bg "http://127.0.0.1:${CORE_API_LOOPBACK_PORT}"
       ;;
     status)
       ;;

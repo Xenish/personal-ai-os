@@ -10,7 +10,13 @@ from typing import Any
 
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import ClaimedJob, CoreApiClient
-from personal_ai_os.worker.errors import JobExecutionError, LeaseLostError
+from personal_ai_os.worker.errors import (
+    JobExecutionError,
+    LeaseLostError,
+    WorkerAuthenticationError,
+    WorkerClaimConflictError,
+    WorkerTransientError,
+)
 from personal_ai_os.worker.handlers import EchoJobHandler, JobHandler
 from personal_ai_os.worker.python_jobs import PythonScriptJobHandler
 from personal_ai_os.worker.sandbox import DockerSandboxExecutor
@@ -54,6 +60,7 @@ class WorkerRuntime:
         self._active_execution_cancel_event: asyncio.Event | None = None
         self._running = True
         self._shutdown_requested = asyncio.Event()
+        self._heartbeat_ready = asyncio.Event()
 
     async def run(self) -> None:
         await self._prepare_handlers()
@@ -73,7 +80,18 @@ class WorkerRuntime:
         await self._prepare_handlers()
         if not self._running:
             return False
-        claimed_job = await self._api_client.claim_job()
+        await self._wait_for_initial_heartbeat()
+        try:
+            claimed_job = await self._api_client.claim_job()
+        except WorkerAuthenticationError:
+            self.request_shutdown()
+            raise
+        except WorkerClaimConflictError:
+            await self._sleep_until_shutdown(self.next_claim_poll_interval_seconds())
+            return False
+        except WorkerTransientError:
+            await self._sleep_until_shutdown(self.next_claim_retry_interval_seconds())
+            return False
         if claimed_job is None:
             return False
         await self._execute_claimed_job(claimed_job)
@@ -102,10 +120,23 @@ class WorkerRuntime:
             self._settings.worker_claim_max_interval_seconds,
         )
 
+    def next_claim_retry_interval_seconds(self) -> float:
+        return min(self.next_claim_poll_interval_seconds() * 2, 15.0)
+
     async def _worker_heartbeat_loop(self) -> None:
         while self._running:
-            await self._api_client.send_worker_heartbeat(self.build_worker_heartbeat_payload())
+            try:
+                await self._api_client.send_worker_heartbeat(self.build_worker_heartbeat_payload())
+            except WorkerAuthenticationError:
+                self.request_shutdown()
+                raise
+            self._heartbeat_ready.set()
             await self._sleep_until_shutdown(self._settings.worker_heartbeat_interval_seconds)
+
+    async def _wait_for_initial_heartbeat(self) -> None:
+        if self._heartbeat_ready.is_set():
+            return
+        await self._heartbeat_ready.wait()
 
     async def _execute_claimed_job(self, claimed_job: ClaimedJob) -> None:
         active_attempt = ActiveAttempt(

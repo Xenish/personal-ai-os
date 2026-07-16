@@ -108,6 +108,7 @@ def test_hetzner_env_template_contains_only_placeholders() -> None:
     assert "tailnet-name.ts.net" in contents
     assert "replace-with-long-random-admin-token" in contents
     assert "replace-with-strong-db-password" in contents
+    assert "ALLOWED_HOSTS=personal-ai-core.tailnet-name.ts.net,127.0.0.1,localhost" in contents
 
 
 def test_deployment_scripts_enforce_sha_locking_and_safe_rollback() -> None:
@@ -122,9 +123,42 @@ def test_deployment_scripts_enforce_sha_locking_and_safe_rollback() -> None:
     assert "latest" not in deploy_script
     assert "alembic downgrade" not in rollback_script
     assert "pg_dump" in backup_script
+    assert "wait_for_postgres_ready" in backup_script
     assert 'mv "${tmp_dir}" "${final_dir}"' in backup_script
     assert "TS_AUTHKEY" not in tailscale_script
     assert "tailscale serve reset" in tailscale_script
+    assert "tailscale serve --bg" in tailscale_script
+
+
+def test_bootstrap_script_installs_runtime_prerequisites() -> None:
+    bootstrap_script = (HETZNER_DIR / "bootstrap.sh").read_text(encoding="utf-8")
+
+    assert "postgresql-client" in bootstrap_script
+    assert "docker-buildx" in bootstrap_script
+    assert "APP_RUNTIME_UID" in bootstrap_script
+    assert "APP_RUNTIME_GID" in bootstrap_script
+    assert (
+        'install -d -m 2770 -o "${APP_RUNTIME_UID}" -g "${APP_RUNTIME_GID}" '
+        "/srv/personal-ai/artifacts" in bootstrap_script
+    )
+
+
+def test_operator_smoke_and_sandbox_build_scripts_exist() -> None:
+    smoke_script = (REPO_ROOT / "scripts" / "staging_smoke.sh").read_text(encoding="utf-8")
+    sandbox_script = (REPO_ROOT / "scripts" / "build_python_sandbox_image.sh").read_text(
+        encoding="utf-8"
+    )
+    dockerfile = (REPO_ROOT / "deploy" / "docker" / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "STAGING_ADMIN_API_TOKEN" in smoke_script
+    assert "X-Admin-Token" in smoke_script
+    assert "/api/v1/operator/workers/" in smoke_script
+    assert "/api/v1/operator/artifacts/" in smoke_script
+    assert "shasum -a 256" in smoke_script
+    assert "docker buildx build" in sandbox_script
+    assert "SANDBOX_IMAGE_REFERENCE=" in sandbox_script
+    assert "docker image inspect --format '{{.Id}}'" in sandbox_script
+    assert "FROM python:3.12-slim-bookworm AS python-safe-offline-sandbox" in dockerfile
 
 
 def test_backup_timer_uses_daily_persistent_schedule() -> None:

@@ -39,6 +39,30 @@ def _build_fake_bin(tmp_path: Path) -> Path:
               printf 'docker-build:%s\\n' "${tag}" >> "${log_file}"
               exit 0
             fi
+            if [ "$1" = "buildx" ]; then
+              shift
+              if [ "$1" != "build" ]; then
+                echo "unsupported docker buildx invocation" >&2
+                exit 96
+              fi
+              shift
+              tag=""
+              while [ "$#" -gt 0 ]; do
+                if [ "$1" = "--tag" ]; then
+                  tag="$2"
+                  shift 2
+                  continue
+                fi
+                shift
+              done
+              printf 'docker-buildx-build:%s\\n' "${tag}" >> "${log_file}"
+              exit 0
+            fi
+            if [ "$1" = "image" ] && [ "${2:-}" = "inspect" ]; then
+              printf 'docker-image-inspect:%s\\n' "${4:-}" >> "${log_file}"
+              printf 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\n'
+              exit 0
+            fi
 
             if [ "$1" != "compose" ]; then
               echo "unsupported docker invocation" >&2
@@ -157,6 +181,15 @@ def _build_fake_bin(tmp_path: Path) -> Path:
                 echo "psql failure" >&2
                 exit 14
                 ;;
+              not-ready)
+                if [[ "${query}" == *"to_regclass('public.alembic_version') IS NOT NULL"* ]] || \
+                   [[ "${query}" == *"SELECT version_num FROM alembic_version LIMIT 1"* ]]; then
+                  :
+                else
+                  echo "psql not ready" >&2
+                  exit 14
+                fi
+                ;;
               *)
                 ;;
             esac
@@ -174,6 +207,29 @@ def _build_fake_bin(tmp_path: Path) -> Path:
             fi
             echo "unexpected query: ${query}" >&2
             exit 15
+            """
+        ),
+    )
+    _write_executable(
+        fake_bin / "pg_isready",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env bash
+            set -euo pipefail
+            printf 'pg_isready\\n' >> "${FAKE_LOG_FILE:?}"
+            if [ "${FAKE_PG_ISREADY_MODE:-ready}" = "flaky" ]; then
+              state_file="${FAKE_PG_ISREADY_STATE_FILE:?}"
+              count=0
+              if [ -f "${state_file}" ]; then
+                count="$(cat "${state_file}")"
+              fi
+              count="$((count + 1))"
+              printf '%s' "${count}" > "${state_file}"
+              if [ "${count}" -lt 3 ]; then
+                exit 1
+              fi
+            fi
+            exit 0
             """
         ),
     )
@@ -425,6 +481,54 @@ def test_backup_fails_when_pg_dump_fails(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "pg_dump failure" in result.stderr
+
+
+def test_backup_waits_for_postgresql_readiness_before_pg_dump(tmp_path: Path) -> None:
+    fake_bin = _build_fake_bin(tmp_path)
+    env_file = _build_env_file(tmp_path)
+
+    result = _run_script(
+        HETZNER_DIR / "backup.sh",
+        env_file=env_file,
+        fake_bin=fake_bin,
+        tmp_path=tmp_path,
+        extra_env={
+            "FAKE_PG_ISREADY_MODE": "flaky",
+            "FAKE_PG_ISREADY_STATE_FILE": str(tmp_path / "pg-isready-count"),
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    operations = (tmp_path / "operations.log").read_text(encoding="utf-8").splitlines()
+    assert operations.count("pg_isready") >= 3
+    assert operations.index("pg_isready") < operations.index("pg_dump")
+
+
+def test_backup_cleanup_trap_does_not_mask_early_failures(tmp_path: Path) -> None:
+    fake_bin = _build_fake_bin(tmp_path)
+    env_file = _build_env_file(tmp_path)
+    script = (
+        "set -euo pipefail\n"
+        "source ./deploy/hetzner/_common.sh\n"
+        "tmp_dir=''\n"
+        'trap \'[ -n "${tmp_dir}" ] && rm -rf "${tmp_dir}"\' EXIT\n'
+        "false\n"
+    )
+
+    result = subprocess.run(
+        ["bash", "-lc", script],
+        cwd=REPO_ROOT,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "PERSONAL_AI_ENV_FILE": str(env_file),
+        },
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode != 0
+    assert "tmp_dir: unbound variable" not in result.stderr
 
 
 def test_deploy_sequence_remains_backup_then_migration_then_services(tmp_path: Path) -> None:

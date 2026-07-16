@@ -10,7 +10,13 @@ import pytest
 
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import ClaimedJob
-from personal_ai_os.worker.errors import JobExecutionError, LeaseLostError
+from personal_ai_os.worker.errors import (
+    JobExecutionError,
+    LeaseLostError,
+    WorkerAuthenticationError,
+    WorkerClaimConflictError,
+    WorkerTransientError,
+)
 from personal_ai_os.worker.handlers import EchoJobHandler
 from personal_ai_os.worker.runtime import ActiveAttempt, WorkerRuntime
 
@@ -26,6 +32,7 @@ class FakeApiClient:
     claim_calls: int = 0
     lease_lost_on_renew: bool = False
     lease_lost_on_complete: bool = False
+    claim_error: Exception | None = None
 
     async def close(self) -> None:
         self.closed = True
@@ -35,6 +42,8 @@ class FakeApiClient:
 
     async def claim_job(self) -> ClaimedJob | None:
         self.claim_calls += 1
+        if self.claim_error is not None:
+            raise self.claim_error
         if not self.claimed_jobs:
             return None
         return self.claimed_jobs.pop(0)
@@ -180,6 +189,7 @@ async def test_echo_job_handler_rejects_invalid_payload() -> None:
 async def test_worker_runtime_run_once_returns_false_when_no_job(settings: Settings) -> None:
     api_client = FakeApiClient()
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
@@ -204,6 +214,7 @@ async def test_worker_runtime_fails_unsupported_job_type(settings: Settings) -> 
         ]
     )
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
@@ -291,6 +302,7 @@ async def test_worker_runtime_handles_job_execution_error(settings: Settings) ->
         api_client=cast(Any, api_client),
         handlers={"echo": InvalidPayloadHandler()},
     )
+    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
@@ -345,6 +357,7 @@ async def test_worker_runtime_does_not_submit_completion_after_lease_loss(
         api_client=cast(Any, api_client),
         handlers={"echo": SlowHandler()},
     )
+    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
@@ -387,6 +400,7 @@ async def test_worker_runtime_shutdown_does_not_complete_running_job(
         api_client=cast(Any, api_client),
         handlers={"echo": SlowHandler()},
     )
+    runtime._heartbeat_ready.set()
 
     execution_task = asyncio.create_task(runtime.run_once())
     await asyncio.sleep(0.01)
@@ -397,3 +411,82 @@ async def test_worker_runtime_shutdown_does_not_complete_running_job(
     assert api_client.completed_attempts == []
     assert api_client.failed_attempts == []
     assert api_client.claim_calls == 1
+
+
+async def test_worker_runtime_waits_for_heartbeat_before_claim(settings: Settings) -> None:
+    api_client = FakeApiClient()
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+
+    task = asyncio.create_task(runtime.run_once())
+    await asyncio.sleep(0)
+
+    assert api_client.claim_calls == 0
+
+    runtime._heartbeat_ready.set()
+    processed = await task
+
+    assert processed is False
+    assert api_client.claim_calls == 1
+
+
+async def test_worker_runtime_claim_conflict_is_non_fatal(settings: Settings) -> None:
+    api_client = FakeApiClient(claim_error=WorkerClaimConflictError("busy"))
+    sleeps: list[float] = []
+    runtime = WorkerRuntime(
+        settings=settings,
+        api_client=cast(Any, api_client),
+        random_uniform=lambda _min, _max: 4.0,
+    )
+    runtime._heartbeat_ready.set()
+
+    async def fake_sleep(timeout: float) -> None:
+        sleeps.append(timeout)
+
+    runtime._sleep_until_shutdown = fake_sleep  # type: ignore[method-assign]
+
+    processed = await runtime.run_once()
+
+    assert processed is False
+    assert api_client.claim_calls == 1
+    assert sleeps == [4.0]
+    assert runtime._running is True
+
+
+async def test_worker_runtime_transient_claim_failure_uses_bounded_backoff(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient(claim_error=WorkerTransientError("temporary"))
+    sleeps: list[float] = []
+    runtime = WorkerRuntime(
+        settings=settings,
+        api_client=cast(Any, api_client),
+        random_uniform=lambda _min, _max: 8.0,
+    )
+    runtime._heartbeat_ready.set()
+
+    async def fake_sleep(timeout: float) -> None:
+        sleeps.append(timeout)
+
+    runtime._sleep_until_shutdown = fake_sleep  # type: ignore[method-assign]
+
+    processed = await runtime.run_once()
+
+    assert processed is False
+    assert api_client.claim_calls == 1
+    assert sleeps == [15.0]
+    assert runtime._running is True
+
+
+async def test_worker_runtime_authentication_failure_remains_fatal(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient(
+        claim_error=WorkerAuthenticationError("claim_job authentication failed")
+    )
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+    runtime._heartbeat_ready.set()
+
+    with pytest.raises(WorkerAuthenticationError):
+        await runtime.run_once()
+
+    assert runtime._running is False

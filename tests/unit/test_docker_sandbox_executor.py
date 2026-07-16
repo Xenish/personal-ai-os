@@ -216,6 +216,35 @@ def test_placeholder_digest_image_references_are_rejected(tmp_path: Path) -> Non
         executor._validate_request(request)
 
 
+def test_local_image_id_references_are_accepted(tmp_path: Path) -> None:
+    executor = DockerSandboxExecutor(
+        workspace_root=tmp_path / "workspaces",
+        image_reference=("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        timeout_seconds=5,
+        memory_limit_mb=256,
+        cpu_limit=1.0,
+        pid_limit=64,
+        tmpfs_size_mb=32,
+        stdout_preview_limit_bytes=8,
+        stderr_preview_limit_bytes=8,
+    )
+    request = SandboxExecutionRequest(
+        execution_id=uuid.uuid4(),
+        image_reference=("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        command=("python", "-c", "print('x')"),
+        input_directory=tmp_path,
+        output_directory=tmp_path / "out",
+        timeout_seconds=5,
+        memory_limit_mb=256,
+        cpu_limit=1.0,
+        pid_limit=64,
+        stdout_limit_bytes=8,
+        stderr_limit_bytes=8,
+    )
+
+    executor._validate_request(request)
+
+
 async def test_docker_subprocess_is_spawned_without_shell(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

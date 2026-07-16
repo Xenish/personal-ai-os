@@ -9,6 +9,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DEPLOY_USER="${DEPLOY_USER:-personalai}"
 DEPLOY_GROUP="${DEPLOY_GROUP:-personalai}"
+APP_RUNTIME_UID="${APP_RUNTIME_UID:-10001}"
+APP_RUNTIME_GID="${APP_RUNTIME_GID:-10001}"
+APP_RUNTIME_GROUP="${APP_RUNTIME_GROUP:-personalai-runtime}"
 TS_LIST_FILE="/etc/apt/sources.list.d/tailscale.list"
 DOCKER_LOGROTATE="/etc/logrotate.d/personal-ai-docker"
 
@@ -18,11 +21,13 @@ install_apt_packages() {
   apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
+    docker-buildx \
     git \
     gnupg \
     jq \
     logrotate \
     openssl \
+    postgresql-client \
     python3 \
     rsync \
     tar \
@@ -38,12 +43,23 @@ ensure_deploy_user() {
   usermod -aG docker "${DEPLOY_USER}"
 }
 
+ensure_runtime_group() {
+  if getent group "${APP_RUNTIME_GROUP}" >/dev/null 2>&1; then
+    groupmod -o -g "${APP_RUNTIME_GID}" "${APP_RUNTIME_GROUP}"
+  elif getent group "${APP_RUNTIME_GID}" >/dev/null 2>&1; then
+    APP_RUNTIME_GROUP="$(getent group "${APP_RUNTIME_GID}" | cut -d: -f1)"
+  else
+    groupadd --system --gid "${APP_RUNTIME_GID}" "${APP_RUNTIME_GROUP}"
+  fi
+  usermod -aG "${APP_RUNTIME_GROUP}" "${DEPLOY_USER}"
+}
+
 ensure_application_directories() {
   install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /opt/personal-ai
   install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /opt/personal-ai/repository
   install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /opt/personal-ai/releases
   install -d -m 0755 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /srv/personal-ai
-  install -d -m 0750 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /srv/personal-ai/artifacts
+  install -d -m 2770 -o "${APP_RUNTIME_UID}" -g "${APP_RUNTIME_GID}" /srv/personal-ai/artifacts
   install -d -m 0750 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /srv/personal-ai/backups
   install -d -m 0750 -o "${DEPLOY_USER}" -g "${DEPLOY_GROUP}" /srv/personal-ai/restore-rehearsals
   install -d -m 0750 -o root -g "${DEPLOY_GROUP}" /etc/personal-ai
@@ -99,6 +115,7 @@ main() {
   require_command curl
   install_apt_packages
   ensure_deploy_user
+  ensure_runtime_group
   ensure_application_directories
   ensure_secure_shell_defaults
   ensure_tailscale_repo

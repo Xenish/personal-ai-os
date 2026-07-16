@@ -27,6 +27,8 @@ Not supported:
 - Output limits: controlled by artifact service settings
 
 The script never runs on the worker host. It runs only through `DockerSandboxExecutor`.
+For local worker builds, `SANDBOX_IMAGE_REFERENCE` may be set to the actual local
+image id produced by `scripts/build_python_sandbox_image.sh`.
 
 ## API Flow
 

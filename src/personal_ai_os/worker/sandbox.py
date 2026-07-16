@@ -34,6 +34,7 @@ DEFAULT_CONTAINER_OUTPUT_DIR = PurePosixPath("/job/output")
 DEFAULT_CONTAINER_TMP_DIR = PurePosixPath("/tmp")
 
 _DIGEST_PINNED_IMAGE_PATTERN = re.compile(r"^[^:@]+(?:/[^:@]+)*(?::[^@]+)?@sha256:[0-9a-f]{64}$")
+_LOCAL_IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 _DOCKER_DAEMON_UNAVAILABLE_PATTERNS = (
     "cannot connect to the docker daemon",
     "is the docker daemon running",
@@ -373,8 +374,11 @@ class DockerSandboxExecutor:
     def _validate_image_reference(self, image_reference: str) -> str | None:
         if self._allow_mutable_image_for_tests:
             return None
-        if _DIGEST_PINNED_IMAGE_PATTERN.fullmatch(image_reference) is None:
-            return "sandbox image reference must be pinned by sha256 digest"
+        if (
+            _DIGEST_PINNED_IMAGE_PATTERN.fullmatch(image_reference) is None
+            and _LOCAL_IMAGE_ID_PATTERN.fullmatch(image_reference) is None
+        ):
+            return "sandbox image reference must be pinned by sha256 digest or local image id"
         return None
 
     def _create_workspace(self, execution_id: uuid.UUID) -> _WorkspacePaths:

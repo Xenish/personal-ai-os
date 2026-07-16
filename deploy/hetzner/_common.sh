@@ -42,6 +42,8 @@ load_env() {
   : "${MIN_BACKUP_FREE_SPACE_BYTES:=2147483648}"
   : "${CORE_API_LOOPBACK_HOST:=127.0.0.1}"
   : "${CORE_API_LOOPBACK_PORT:=8000}"
+  : "${POSTGRES_READY_TIMEOUT_SECONDS:=60}"
+  : "${POSTGRES_READY_POLL_INTERVAL_SECONDS:=2}"
 }
 
 compose() {
@@ -217,6 +219,25 @@ latest_backup_dir() {
 
 postgres_exec() {
   compose exec -T postgres sh -c "$1"
+}
+
+wait_for_postgres_ready() {
+  local timeout_seconds="${1:-${POSTGRES_READY_TIMEOUT_SECONDS}}"
+  local poll_interval_seconds="${2:-${POSTGRES_READY_POLL_INTERVAL_SECONDS}}"
+  local elapsed_seconds=0
+
+  while true; do
+    if postgres_exec \
+      'PGPASSWORD="$POSTGRES_PASSWORD" pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+      >/dev/null 2>&1; then
+      return 0
+    fi
+    if [ "${elapsed_seconds}" -ge "${timeout_seconds}" ]; then
+      die "timed out waiting for PostgreSQL readiness"
+    fi
+    sleep "${poll_interval_seconds}"
+    elapsed_seconds=$((elapsed_seconds + poll_interval_seconds))
+  done
 }
 
 alembic_version_table_exists() {

@@ -46,3 +46,16 @@ CMD ["/entrypoints/maintenance-agent.sh"]
 FROM runtime-base AS migration-job
 
 CMD ["/entrypoints/migrate.sh"]
+
+FROM python:3.12-slim-bookworm AS python-safe-offline-sandbox
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN groupadd --gid 65532 sandbox \
+    && useradd --uid 65532 --gid 65532 --no-create-home --shell /usr/sbin/nologin sandbox
+
+USER 65532:65532
+WORKDIR /job
+
+ENTRYPOINT ["python3"]
