@@ -31,7 +31,7 @@ type JobState =
 	| "retrying"
 	| "waiting_approval"
 	| "cancelled";
-type TrustLevel = "standard" | "high";
+type TrustLevel = "low" | "standard" | "high";
 
 type HealthResponse = { status: string; checks: Record<string, string> };
 type OperatorSummary = {
@@ -153,6 +153,67 @@ type JobDetail = {
 	artifacts: Artifact[];
 	attempts: JobAttempt[];
 	audit_event_ids: string[];
+};
+type ToolBindingSummary = {
+	binding_type: string;
+	job_type: string;
+	execution_profile?: string | null;
+};
+type ToolSummary = {
+	tool_id: string;
+	name: string;
+	description: string;
+	active_version: string;
+	enabled: boolean;
+	risk_level: string;
+	execution_location: string;
+	required_worker_capabilities: string[];
+	required_trust_level: TrustLevel;
+	binding: ToolBindingSummary;
+	created_at: string;
+};
+type ToolListResponse = {
+	items: ToolSummary[];
+	next_cursor: string | null;
+};
+type ToolDetail = ToolSummary & {
+	input_schema: Record<string, unknown>;
+	output_schema: Record<string, unknown>;
+	permission_scopes: string[];
+	approval_policy: string;
+	timeout_seconds: number;
+	resource_limits: Record<string, unknown>;
+	implementation_version: string;
+	provenance: Record<string, unknown>;
+	deprecation_state: string;
+	immutable_manifest_hash: string;
+};
+type ToolVersion = {
+	tool_id: string;
+	version: string;
+	name: string;
+	description: string;
+	is_active: boolean;
+	enabled: boolean;
+	input_schema: Record<string, unknown>;
+	output_schema: Record<string, unknown>;
+	execution_location: string;
+	required_worker_capabilities: string[];
+	required_trust_level: TrustLevel;
+	permission_scopes: string[];
+	risk_level: string;
+	approval_policy: string;
+	timeout_seconds: number;
+	resource_limits: Record<string, unknown>;
+	implementation_version: string;
+	provenance: Record<string, unknown>;
+	deprecation_state: string;
+	immutable_manifest_hash: string;
+	binding: ToolBindingSummary;
+	created_at: string;
+};
+type ToolVersionListResponse = {
+	items: ToolVersion[];
 };
 type PairingCreateResponse = {
 	pairing_id: string;
@@ -381,6 +442,46 @@ function statusTone(value: string): string {
 	return "error";
 }
 
+function riskTone(value: string): string {
+	if (value === "low") return "online";
+	if (value === "moderate") return "degraded";
+	return "error";
+}
+
+function trustTone(value: TrustLevel): string {
+	if (value === "low") return "degraded";
+	if (value === "standard") return "busy";
+	return "error";
+}
+
+function executionLocationLabel(value: string): string {
+	if (value === "worker_job_system") {
+		return "Worker job system";
+	}
+	if (value === "control_plane") {
+		return "Control plane execution";
+	}
+	return value;
+}
+
+function bindingSummary(binding: ToolBindingSummary): string {
+	return [
+		binding.binding_type,
+		binding.job_type,
+		binding.execution_profile ?? null,
+	]
+		.filter(Boolean)
+		.join(" / ");
+}
+
+function formatList(values: string[]): string {
+	return values.join(", ") || "none";
+}
+
+function renderJsonText(value: Record<string, unknown>): string {
+	return JSON.stringify(value, null, 2);
+}
+
 function RequireAuth({ token }: { token: string }): JSX.Element {
 	const location = useLocation();
 	if (!useAuthedGuard(token)) {
@@ -415,6 +516,9 @@ function Layout({
 					</NavLink>
 					<NavLink className="nav-link" to="/jobs">
 						Jobs
+					</NavLink>
+					<NavLink className="nav-link" to="/tools">
+						Tool Registry
 					</NavLink>
 				</nav>
 				<div className="section-spacing stack">
@@ -1597,6 +1701,538 @@ function JobDetailPage({
 	);
 }
 
+function SchemaBlock({
+	summary,
+	value,
+}: {
+	summary: string;
+	value: Record<string, unknown>;
+}): JSX.Element {
+	return (
+		<details>
+			<summary>{summary}</summary>
+			<pre className="code-block">{renderJsonText(value)}</pre>
+		</details>
+	);
+}
+
+function ToolsPage({ api }: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const [cursor, setCursor] = useState<string | null>(null);
+	const [history, setHistory] = useState<string[]>([]);
+	const tools = usePollingData(() => {
+		const query = new URLSearchParams({ limit: "25" });
+		if (cursor) {
+			query.set("cursor", cursor);
+		}
+		return api.request<ToolListResponse>(
+			`/api/v1/operator/tools?${query.toString()}`,
+		);
+	}, [api, cursor]);
+
+	function goNext(): void {
+		if (!tools.data?.next_cursor) {
+			return;
+		}
+		setHistory((current) => [...current, cursor ?? ""]);
+		setCursor(tools.data.next_cursor);
+	}
+
+	function goPrevious(): void {
+		setHistory((current) => {
+			const next = [...current];
+			const previousCursor = next.pop() ?? "";
+			setCursor(previousCursor || null);
+			return next;
+		});
+	}
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Tool Registry</h1>
+					<p className="page-subtitle">
+						Read-only catalog of registered tools, active versions and worker
+						runtime bindings.
+					</p>
+				</div>
+				<span className="token-chip">Last refresh: {tools.refreshLabel}</span>
+			</header>
+			<div className="banner info">
+				Tool Registry V1B is informational only. Activation and mutation are not
+				available in this view.
+			</div>
+			{tools.error ? <div className="banner error">{tools.error}</div> : null}
+			{tools.loading && !tools.data ? (
+				<div className="empty-state">Loading Tool Registry…</div>
+			) : null}
+			{tools.data?.items.length === 0 ? (
+				<div className="empty-state">No tools registered.</div>
+			) : null}
+			{tools.data?.items.length ? (
+				<>
+					<table className="data-table">
+						<thead>
+							<tr>
+								<th>Tool</th>
+								<th>Enabled</th>
+								<th>Active version</th>
+								<th>Risk</th>
+								<th>Execution</th>
+								<th>Binding</th>
+								<th>Capabilities</th>
+								<th>Trust</th>
+							</tr>
+						</thead>
+						<tbody>
+							{tools.data.items.map((tool) => (
+								<tr key={tool.tool_id}>
+									<td>
+										<div>
+											<Link to={`/tools/${tool.tool_id}`}>{tool.name}</Link>
+										</div>
+										<div className="meta">{tool.tool_id}</div>
+										<div className="meta">{tool.description}</div>
+									</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={tool.enabled ? "online" : "disabled"}
+										>
+											{tool.enabled ? "enabled" : "disabled"}
+										</span>
+									</td>
+									<td>{tool.active_version}</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={riskTone(tool.risk_level)}
+										>
+											{tool.risk_level}
+										</span>
+									</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={
+												tool.execution_location === "control_plane"
+													? "error"
+													: "busy"
+											}
+										>
+											{executionLocationLabel(tool.execution_location)}
+										</span>
+									</td>
+									<td>{bindingSummary(tool.binding)}</td>
+									<td>{formatList(tool.required_worker_capabilities)}</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={trustTone(tool.required_trust_level)}
+										>
+											{tool.required_trust_level}
+										</span>
+									</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+					<div className="inline-actions">
+						<button
+							className="ghost-button"
+							disabled={history.length === 0}
+							onClick={goPrevious}
+							type="button"
+						>
+							Previous
+						</button>
+						<button
+							className="ghost-button"
+							disabled={!tools.data.next_cursor}
+							onClick={goNext}
+							type="button"
+						>
+							Next
+						</button>
+					</div>
+				</>
+			) : null}
+		</section>
+	);
+}
+
+function ToolDetailPage({
+	api,
+}: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const { toolId = "" } = useParams();
+	const navigate = useNavigate();
+	const detail = usePollingData(
+		() => api.request<ToolDetail>(`/api/v1/operator/tools/${toolId}`),
+		[api, toolId],
+	);
+
+	if (!toolId) {
+		return <Navigate to="/tools" replace />;
+	}
+
+	const tool = detail.data;
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Tool detail</h1>
+					<p className="page-subtitle">
+						Read-only manifest view for the active tool version and its runtime
+						binding.
+					</p>
+				</div>
+				<div className="inline-actions">
+					<Link className="ghost-button" to={`/tools/${toolId}/versions`}>
+						View versions
+					</Link>
+					<button
+						className="ghost-button"
+						onClick={() => navigate("/tools")}
+						type="button"
+					>
+						Back
+					</button>
+				</div>
+			</header>
+			<div className="banner info">
+				Tool = stable registry identity. Tool Version = immutable manifest
+				snapshot. Runtime Binding = mapping from the active tool version to the
+				existing job system.
+			</div>
+			{detail.error ? <div className="banner error">{detail.error}</div> : null}
+			{detail.loading && !tool ? (
+				<div className="empty-state">Loading tool detail…</div>
+			) : null}
+			{tool ? (
+				<div className="stack">
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Tool</h3>
+							<div className="description-list">
+								<div>
+									<strong>Stable tool identity</strong>
+									<span>{tool.tool_id}</span>
+								</div>
+								<div>
+									<strong>Name</strong>
+									<span>{tool.name}</span>
+								</div>
+								<div>
+									<strong>Description</strong>
+									<span>{tool.description}</span>
+								</div>
+								<div>
+									<strong>Enabled state</strong>
+									<span
+										className="status-chip"
+										data-tone={tool.enabled ? "online" : "disabled"}
+									>
+										{tool.enabled ? "enabled" : "disabled"}
+									</span>
+								</div>
+								<div>
+									<strong>Created</strong>
+									<span>{formatDateTime(tool.created_at)}</span>
+								</div>
+							</div>
+						</div>
+						<div className="panel">
+							<h3>Active version</h3>
+							<div className="description-list">
+								<div>
+									<strong>Semantic version</strong>
+									<span>{tool.active_version}</span>
+								</div>
+								<div>
+									<strong>Immutable manifest hash</strong>
+									<span>{tool.immutable_manifest_hash}</span>
+								</div>
+								<div>
+									<strong>Implementation version</strong>
+									<span>{tool.implementation_version}</span>
+								</div>
+								<div>
+									<strong>Deprecation state</strong>
+									<span
+										className="status-chip"
+										data-tone={
+											tool.deprecation_state === "active"
+												? "online"
+												: "degraded"
+										}
+									>
+										{tool.deprecation_state}
+									</span>
+								</div>
+								<div>
+									<strong>Provenance</strong>
+									<pre className="code-block">
+										{renderJsonText(tool.provenance)}
+									</pre>
+								</div>
+							</div>
+						</div>
+					</div>
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Runtime binding</h3>
+							<div className="description-list">
+								<div>
+									<strong>Execution location</strong>
+									<span
+										className="status-chip"
+										data-tone={
+											tool.execution_location === "control_plane"
+												? "error"
+												: "busy"
+										}
+									>
+										{executionLocationLabel(tool.execution_location)}
+									</span>
+								</div>
+								<div>
+									<strong>Execution binding type</strong>
+									<span>{tool.binding.binding_type}</span>
+								</div>
+								<div>
+									<strong>Bound job type</strong>
+									<span>{tool.binding.job_type}</span>
+								</div>
+								<div>
+									<strong>Execution profile</strong>
+									<span>{tool.binding.execution_profile ?? "n/a"}</span>
+								</div>
+								<div>
+									<strong>Required worker capabilities</strong>
+									<span>{formatList(tool.required_worker_capabilities)}</span>
+								</div>
+								<div>
+									<strong>Required trust level</strong>
+									<span
+										className="status-chip"
+										data-tone={trustTone(tool.required_trust_level)}
+									>
+										{tool.required_trust_level}
+									</span>
+								</div>
+							</div>
+						</div>
+						<div className="panel">
+							<h3>Policy</h3>
+							<div className="description-list">
+								<div>
+									<strong>Permission scopes</strong>
+									<span>{formatList(tool.permission_scopes)}</span>
+								</div>
+								<div>
+									<strong>Risk level</strong>
+									<span
+										className="status-chip"
+										data-tone={riskTone(tool.risk_level)}
+									>
+										{tool.risk_level}
+									</span>
+								</div>
+								<div>
+									<strong>Approval policy</strong>
+									<span>{tool.approval_policy}</span>
+								</div>
+								<div>
+									<strong>Timeout</strong>
+									<span>{tool.timeout_seconds} seconds</span>
+								</div>
+								<div>
+									<strong>Resource limits</strong>
+									<pre className="code-block">
+										{renderJsonText(tool.resource_limits)}
+									</pre>
+								</div>
+							</div>
+						</div>
+					</div>
+					<div className="panel">
+						<h3>Schemas</h3>
+						<div className="stack">
+							<SchemaBlock summary="Input schema" value={tool.input_schema} />
+							<SchemaBlock summary="Output schema" value={tool.output_schema} />
+						</div>
+					</div>
+				</div>
+			) : null}
+		</section>
+	);
+}
+
+function ToolVersionsPage({
+	api,
+}: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const { toolId = "" } = useParams();
+	const navigate = useNavigate();
+	const versions = usePollingData(
+		() =>
+			api.request<ToolVersionListResponse>(
+				`/api/v1/operator/tools/${toolId}/versions`,
+			),
+		[api, toolId],
+	);
+
+	if (!toolId) {
+		return <Navigate to="/tools" replace />;
+	}
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Tool version history</h1>
+					<p className="page-subtitle">
+						Immutable version history for <code>{toolId}</code>.
+					</p>
+				</div>
+				<div className="inline-actions">
+					<Link className="ghost-button" to={`/tools/${toolId}`}>
+						Back to detail
+					</Link>
+					<button
+						className="ghost-button"
+						onClick={() => navigate("/tools")}
+						type="button"
+					>
+						Back to registry
+					</button>
+				</div>
+			</header>
+			<div className="banner info">
+				Version history is read-only. Active-version switching is not available
+				in Tool Registry V1B.
+			</div>
+			{versions.error ? (
+				<div className="banner error">{versions.error}</div>
+			) : null}
+			{versions.loading && !versions.data ? (
+				<div className="empty-state">Loading tool versions…</div>
+			) : null}
+			{versions.data?.items.length === 0 ? (
+				<div className="empty-state">No tool versions found.</div>
+			) : null}
+			{versions.data?.items.length ? (
+				<div className="stack">
+					{versions.data.items.map((version) => (
+						<div
+							className="panel"
+							key={`${version.tool_id}:${version.version}`}
+						>
+							<div className="page-header">
+								<div>
+									<h3>{version.name}</h3>
+									<p className="page-subtitle">
+										{version.version} · {version.description}
+									</p>
+								</div>
+								<div className="inline-actions">
+									<span
+										className="status-chip"
+										data-tone={version.is_active ? "online" : "disabled"}
+									>
+										{version.is_active ? "active" : "inactive"}
+									</span>
+									<span
+										className="status-chip"
+										data-tone={version.enabled ? "online" : "disabled"}
+									>
+										{version.enabled ? "enabled" : "disabled"}
+									</span>
+									<span
+										className="status-chip"
+										data-tone={
+											version.deprecation_state === "active"
+												? "online"
+												: "degraded"
+										}
+									>
+										{version.deprecation_state}
+									</span>
+								</div>
+							</div>
+							<div className="detail-grid">
+								<div className="description-list">
+									<div>
+										<strong>Manifest hash</strong>
+										<span>{version.immutable_manifest_hash}</span>
+									</div>
+									<div>
+										<strong>Created timestamp</strong>
+										<span>{formatDateTime(version.created_at)}</span>
+									</div>
+									<div>
+										<strong>Implementation version</strong>
+										<span>{version.implementation_version}</span>
+									</div>
+									<div>
+										<strong>Provenance</strong>
+										<pre className="code-block">
+											{renderJsonText(version.provenance)}
+										</pre>
+									</div>
+								</div>
+								<div className="description-list">
+									<div>
+										<strong>Risk level</strong>
+										<span
+											className="status-chip"
+											data-tone={riskTone(version.risk_level)}
+										>
+											{version.risk_level}
+										</span>
+									</div>
+									<div>
+										<strong>Execution location</strong>
+										<span
+											className="status-chip"
+											data-tone={
+												version.execution_location === "control_plane"
+													? "error"
+													: "busy"
+											}
+										>
+											{executionLocationLabel(version.execution_location)}
+										</span>
+									</div>
+									<div>
+										<strong>Runtime binding</strong>
+										<span>{bindingSummary(version.binding)}</span>
+									</div>
+									<div>
+										<strong>Required capabilities</strong>
+										<span>
+											{formatList(version.required_worker_capabilities)}
+										</span>
+									</div>
+									<div>
+										<strong>Required trust level</strong>
+										<span
+											className="status-chip"
+											data-tone={trustTone(version.required_trust_level)}
+										>
+											{version.required_trust_level}
+										</span>
+									</div>
+								</div>
+							</div>
+						</div>
+					))}
+				</div>
+			) : null}
+		</section>
+	);
+}
+
 function SummaryTable({
 	values,
 }: { values: Record<string, number> }): JSX.Element {
@@ -1650,6 +2286,12 @@ export function OperatorWebApp(): JSX.Element {
 					<Route path="/pairings" element={<PairingsPage api={api} />} />
 					<Route path="/jobs" element={<JobsPage api={api} />} />
 					<Route path="/jobs/:jobId" element={<JobDetailPage api={api} />} />
+					<Route path="/tools" element={<ToolsPage api={api} />} />
+					<Route path="/tools/:toolId" element={<ToolDetailPage api={api} />} />
+					<Route
+						path="/tools/:toolId/versions"
+						element={<ToolVersionsPage api={api} />}
+					/>
 				</Route>
 			</Route>
 			<Route path="*" element={<Navigate replace to="/dashboard" />} />

@@ -13,6 +13,146 @@ function renderApp(initialPath = "/dashboard") {
 	);
 }
 
+const toolListPageOne = {
+	items: [
+		{
+			tool_id: "tool.echo",
+			name: "Echo Tool",
+			description: "Echoes a message safely.",
+			active_version: "1.0.0",
+			enabled: true,
+			risk_level: "low",
+			execution_location: "worker_job_system",
+			required_worker_capabilities: [],
+			required_trust_level: "standard",
+			binding: {
+				binding_type: "job_type",
+				job_type: "echo",
+				execution_profile: null,
+			},
+			created_at: "2026-07-16T12:00:00Z",
+		},
+	],
+	next_cursor: "cursor-2",
+};
+
+const toolListPageTwo = {
+	items: [
+		{
+			tool_id: "tool.python_script",
+			name: "Python Script Tool",
+			description: "Runs a curated python_script job.",
+			active_version: "1.1.0",
+			enabled: false,
+			risk_level: "high",
+			execution_location: "worker_job_system",
+			required_worker_capabilities: ["docker", "python_script_v1"],
+			required_trust_level: "high",
+			binding: {
+				binding_type: "job_type",
+				job_type: "python_script",
+				execution_profile: "python-safe-offline-v1",
+			},
+			created_at: "2026-07-16T13:00:00Z",
+		},
+	],
+	next_cursor: null,
+};
+
+const toolDetailResponse = {
+	tool_id: "tool.python_script",
+	name: "Python <strong>Script</strong> Tool",
+	description: "<img src=x onerror=alert(1)> sandboxed python execution",
+	active_version: "1.1.0",
+	enabled: false,
+	risk_level: "critical",
+	execution_location: "worker_job_system",
+	required_worker_capabilities: ["docker", "python_script_v1"],
+	required_trust_level: "high" as const,
+	binding: {
+		binding_type: "job_type",
+		job_type: "python_script",
+		execution_profile: "python-safe-offline-v1",
+	},
+	created_at: "2026-07-16T13:00:00Z",
+	input_schema: {
+		type: "object",
+		properties: { script_artifact_id: { type: "string" } },
+	},
+	output_schema: {
+		type: "object",
+		properties: { exit_code: { type: "integer" } },
+	},
+	permission_scopes: ["jobs:create", "artifacts:read"],
+	approval_policy: "operator_approval_required",
+	timeout_seconds: 300,
+	resource_limits: { cpu: "1", memory_mb: 512 },
+	implementation_version: "worker-python-script-2026-07-16",
+	provenance: { source: "seed", module: "tool_registry_v1a" },
+	deprecation_state: "deprecated",
+	immutable_manifest_hash: "sha256:tool-python-script-v1",
+};
+
+const toolVersionsResponse = {
+	items: [
+		{
+			tool_id: "tool.python_script",
+			version: "1.1.0",
+			name: "Python Script Tool",
+			description: "Runs a curated python_script job.",
+			is_active: true,
+			enabled: false,
+			input_schema: { type: "object" },
+			output_schema: { type: "object" },
+			execution_location: "worker_job_system",
+			required_worker_capabilities: ["docker", "python_script_v1"],
+			required_trust_level: "high",
+			permission_scopes: ["jobs:create"],
+			risk_level: "high",
+			approval_policy: "operator_approval_required",
+			timeout_seconds: 300,
+			resource_limits: { cpu: "1" },
+			implementation_version: "worker-python-script-2026-07-16",
+			provenance: { source: "seed" },
+			deprecation_state: "active",
+			immutable_manifest_hash: "sha256:tool-python-script-v1-1-0",
+			binding: {
+				binding_type: "job_type",
+				job_type: "python_script",
+				execution_profile: "python-safe-offline-v1",
+			},
+			created_at: "2026-07-16T13:00:00Z",
+		},
+		{
+			tool_id: "tool.python_script",
+			version: "1.0.0",
+			name: "Python Script Tool",
+			description: "Runs a curated python_script job.",
+			is_active: false,
+			enabled: false,
+			input_schema: { type: "object" },
+			output_schema: { type: "object" },
+			execution_location: "worker_job_system",
+			required_worker_capabilities: ["docker"],
+			required_trust_level: "standard",
+			permission_scopes: ["jobs:create"],
+			risk_level: "moderate",
+			approval_policy: "operator_approval_required",
+			timeout_seconds: 180,
+			resource_limits: { cpu: "1" },
+			implementation_version: "worker-python-script-2026-07-15",
+			provenance: { source: "seed" },
+			deprecation_state: "deprecated",
+			immutable_manifest_hash: "sha256:tool-python-script-v1-0-0",
+			binding: {
+				binding_type: "job_type",
+				job_type: "python_script",
+			},
+			created_at: "2026-07-15T13:00:00Z",
+		},
+	],
+};
+
 describe("Operator Web V1", () => {
 	beforeEach(() => {
 		sessionStorage.clear();
@@ -478,6 +618,207 @@ describe("Operator Web V1", () => {
 			screen.getByRole("heading", {
 				name: "Workers",
 			}),
+		).toBeInTheDocument();
+	});
+
+	it("shows Tool Registry in navigation", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(
+					new Response(JSON.stringify({ items: [], next_cursor: null })),
+				),
+		);
+
+		renderApp("/tools");
+
+		expect(
+			await screen.findByRole("link", { name: "Tool Registry" }),
+		).toHaveAttribute("href", "/tools");
+	});
+
+	it("renders Tool Registry list, badges and binding summaries", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response(JSON.stringify(toolListPageOne))),
+		);
+
+		renderApp("/tools");
+
+		expect(
+			await screen.findByRole("heading", { name: "Tool Registry" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("Echo Tool")).toBeInTheDocument();
+		expect(screen.getByText("tool.echo")).toBeInTheDocument();
+		expect(screen.getByText("enabled")).toBeInTheDocument();
+		expect(screen.getByText("1.0.0")).toBeInTheDocument();
+		expect(screen.getByText("low")).toBeInTheDocument();
+		expect(screen.getByText("Worker job system")).toBeInTheDocument();
+		expect(screen.getByText("job_type / echo")).toBeInTheDocument();
+		expect(screen.getByText("none")).toBeInTheDocument();
+		expect(screen.getByText("standard")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /enable|disable|activate/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("supports cursor pagination in Tool Registry", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify(toolListPageOne)))
+			.mockResolvedValueOnce(new Response(JSON.stringify(toolListPageTwo)))
+			.mockResolvedValueOnce(new Response(JSON.stringify(toolListPageOne)));
+		vi.stubGlobal("fetch", fetchMock);
+
+		renderApp("/tools");
+
+		expect(await screen.findByText("Echo Tool")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(await screen.findByText("Python Script Tool")).toBeInTheDocument();
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/v1/operator/tools?limit=25&cursor=cursor-2",
+			expect.anything(),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Previous" }));
+		expect(await screen.findByText("Echo Tool")).toBeInTheDocument();
+	});
+
+	it("renders detail, schemas and safe text content", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(new Response(JSON.stringify(toolDetailResponse))),
+		);
+
+		renderApp("/tools/tool.python_script");
+
+		expect(await screen.findByText("Stable tool identity")).toBeInTheDocument();
+		expect(screen.getByText("tool.python_script")).toBeInTheDocument();
+		expect(
+			screen.getByText("Python <strong>Script</strong> Tool"),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"<img src=x onerror=alert(1)> sandboxed python execution",
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("img")).not.toBeInTheDocument();
+		expect(screen.getByText("critical")).toBeInTheDocument();
+		expect(screen.getByText("operator_approval_required")).toBeInTheDocument();
+		expect(screen.getByText("python-safe-offline-v1")).toBeInTheDocument();
+		expect(screen.getByText("docker, python_script_v1")).toBeInTheDocument();
+		expect(screen.getByText("jobs:create, artifacts:read")).toBeInTheDocument();
+		expect(
+			screen.getByText(/sha256:tool-python-script-v1/),
+		).toBeInTheDocument();
+		expect(screen.getByText(/"script_artifact_id"/)).toBeInTheDocument();
+		expect(screen.getByText(/"exit_code"/)).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", {
+				name: /enable|disable|activate|approve/i,
+			}),
+		).not.toBeInTheDocument();
+	});
+
+	it("renders version history and active version indication", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(new Response(JSON.stringify(toolVersionsResponse))),
+		);
+
+		renderApp("/tools/tool.python_script/versions");
+
+		expect(
+			await screen.findByRole("heading", { name: "Tool version history" }),
+		).toBeInTheDocument();
+		expect(screen.getByText(/1\.1\.0/)).toBeInTheDocument();
+		expect(screen.getAllByText("active").length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText("inactive")).toBeInTheDocument();
+		expect(screen.getByText("moderate")).toBeInTheDocument();
+		expect(
+			screen.getByText("job_type / python_script / python-safe-offline-v1"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", {
+				name: /activate|rollback|enable|disable/i,
+			}),
+		).not.toBeInTheDocument();
+	});
+
+	it("shows loading and empty states for Tool Registry", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		let resolveFetch: ((response: Response) => void) | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						resolveFetch = resolve;
+					}),
+			),
+		);
+
+		renderApp("/tools");
+
+		expect(screen.getByText("Loading Tool Registry…")).toBeInTheDocument();
+		resolveFetch?.(
+			new Response(JSON.stringify({ items: [], next_cursor: null })),
+		);
+		expect(await screen.findByText("No tools registered.")).toBeInTheDocument();
+	});
+
+	it("handles auth failure on Tool Registry consistently", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response("nope", { status: 401 })),
+		);
+
+		renderApp("/tools");
+
+		expect(
+			await screen.findByRole("heading", { name: "Operator Web V1" }),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("admin-token-input")).toBeInTheDocument();
+	});
+
+	it("surfaces temporary API failures on tool detail", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockRejectedValue(new Error("temporary outage")),
+		);
+
+		renderApp("/tools/tool.echo");
+
+		expect(await screen.findByText("temporary outage")).toBeInTheDocument();
+		expect(
+			screen.getByRole("heading", { name: "Tool detail" }),
+		).toBeInTheDocument();
+	});
+
+	it("tolerates missing optional execution profile in version history", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(new Response(JSON.stringify(toolVersionsResponse))),
+		);
+
+		renderApp("/tools/tool.python_script/versions");
+
+		expect(
+			await screen.findByText("job_type / python_script"),
 		).toBeInTheDocument();
 	});
 });
