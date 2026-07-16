@@ -17,6 +17,7 @@ docker buildx build \
   --load \
   --target python-safe-offline-sandbox \
   --tag "${FULL_TAG}" \
+  --file "${REPO_ROOT}/deploy/docker/Dockerfile" \
   "${REPO_ROOT}"
 
 image_id="$(docker image inspect --format '{{.Id}}' "${FULL_TAG}")"
