@@ -110,7 +110,7 @@ class PythonScriptJobHandler:
                 SandboxExecutionRequest(
                     execution_id=uuid.uuid4(),
                     image_reference=self._settings.sandbox_image_reference,
-                    command=("python", PYTHON_SCRIPT_CONTAINER_PATH, *payload.arguments),
+                    command=(PYTHON_SCRIPT_CONTAINER_PATH, *payload.arguments),
                     input_directory=sandbox_input_root,
                     output_directory=sandbox_output_root,
                     timeout_seconds=self._settings.sandbox_timeout_seconds,
