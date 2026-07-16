@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from personal_ai_os.api.middleware import TrustedProxyHeadersMiddleware
+from personal_ai_os.api.operator_web import install_operator_web
 from personal_ai_os.api.routes.artifacts import router as artifacts_router
 from personal_ai_os.api.routes.health import router as health_router
 from personal_ai_os.api.routes.jobs import router as jobs_router
@@ -68,4 +69,5 @@ def create_app() -> FastAPI:
     app.include_router(operator_router)
     app.include_router(worker_pairings_router)
     app.include_router(workers_router)
+    install_operator_web(app)
     return app

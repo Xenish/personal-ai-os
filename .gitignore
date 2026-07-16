@@ -6,3 +6,5 @@
 .ruff_cache/
 __pycache__/
 *.pyc
+operator_web/node_modules/
+operator_web/dist/
