@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from personal_ai_os.api.dependencies import (
     get_artifact_service,
     get_operator_service,
+    get_tool_registry_service,
     require_admin_token,
 )
 from personal_ai_os.api.schemas.operator import (
@@ -24,6 +25,11 @@ from personal_ai_os.api.schemas.operator import (
     JobSummaryResponse,
     OperatorSummaryResponse,
     RecentFailureResponse,
+    ToolDetailResponse,
+    ToolListResponse,
+    ToolSummaryResponse,
+    ToolVersionListResponse,
+    ToolVersionResponse,
     WorkerListResponse,
     WorkerPolicyUpdateRequest,
     WorkerStateSummary,
@@ -32,6 +38,7 @@ from personal_ai_os.api.schemas.operator import (
 from personal_ai_os.application.errors import ConflictError, InvalidRequestError, NotFoundError
 from personal_ai_os.application.services.artifacts import ArtifactService
 from personal_ai_os.application.services.operator import OperatorService
+from personal_ai_os.application.services.tool_registry import ToolRegistryService
 from personal_ai_os.domain.jobs.types import JobState
 from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
 
@@ -64,6 +71,48 @@ async def get_summary(
             for item in summary.recent_failures
         ],
         generated_at=summary.generated_at,
+    )
+
+
+@router.get("/tools", response_model=ToolListResponse)
+async def list_tools(
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+    cursor: str | None = None,
+    limit: int | None = None,
+) -> ToolListResponse:
+    try:
+        result = await service.list_tools(cursor=cursor, limit=limit)
+    except InvalidRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return ToolListResponse(
+        items=[ToolSummaryResponse.model_validate(item) for item in result.items],
+        next_cursor=result.next_cursor,
+    )
+
+
+@router.get("/tools/{tool_id}", response_model=ToolDetailResponse)
+async def get_tool(
+    tool_id: str,
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+) -> ToolDetailResponse:
+    try:
+        item = await service.get_tool_detail(tool_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ToolDetailResponse.model_validate(item)
+
+
+@router.get("/tools/{tool_id}/versions", response_model=ToolVersionListResponse)
+async def list_tool_versions(
+    tool_id: str,
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+) -> ToolVersionListResponse:
+    try:
+        items = await service.list_tool_versions(tool_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ToolVersionListResponse(
+        items=[ToolVersionResponse.model_validate(item) for item in items]
     )
 
 

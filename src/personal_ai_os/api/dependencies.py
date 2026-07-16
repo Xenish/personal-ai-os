@@ -11,6 +11,7 @@ from personal_ai_os.application.errors import AuthorizationError, NotFoundError
 from personal_ai_os.application.services.artifacts import ArtifactService
 from personal_ai_os.application.services.jobs import JobLeasingService
 from personal_ai_os.application.services.operator import OperatorService
+from personal_ai_os.application.services.tool_registry import ToolRegistryService
 from personal_ai_os.application.services.worker_pairings import WorkerPairingService
 from personal_ai_os.application.services.workers import WorkerRegistryService
 from personal_ai_os.artifacts.store import ArtifactStore
@@ -65,6 +66,13 @@ async def get_operator_service(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> OperatorService:
     return OperatorService(session=session, settings=settings)
+
+
+async def get_tool_registry_service(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ToolRegistryService:
+    return ToolRegistryService(session=session, settings=settings)
 
 
 async def get_worker_pairing_service(

@@ -14,6 +14,72 @@ class CursorPageResponse(BaseModel):
     next_cursor: str | None = None
 
 
+class ToolBindingSummaryResponse(BaseModel):
+    binding_type: str
+    job_type: str
+    execution_profile: str | None = None
+
+
+class ToolSummaryResponse(BaseModel):
+    tool_id: str
+    name: str
+    description: str
+    active_version: str
+    enabled: bool
+    risk_level: str
+    execution_location: str
+    required_worker_capabilities: list[str]
+    required_trust_level: TrustLevel
+    binding: ToolBindingSummaryResponse
+    created_at: datetime
+
+
+class ToolListResponse(CursorPageResponse):
+    items: list[ToolSummaryResponse]
+
+
+class ToolDetailResponse(ToolSummaryResponse):
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    permission_scopes: list[str]
+    approval_policy: str
+    timeout_seconds: int
+    resource_limits: dict[str, Any]
+    implementation_version: str
+    provenance: dict[str, Any]
+    deprecation_state: str
+    immutable_manifest_hash: str
+
+
+class ToolVersionResponse(BaseModel):
+    tool_id: str
+    version: str
+    name: str
+    description: str
+    is_active: bool
+    enabled: bool
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    execution_location: str
+    required_worker_capabilities: list[str]
+    required_trust_level: TrustLevel
+    permission_scopes: list[str]
+    risk_level: str
+    approval_policy: str
+    timeout_seconds: int
+    resource_limits: dict[str, Any]
+    implementation_version: str
+    provenance: dict[str, Any]
+    deprecation_state: str
+    immutable_manifest_hash: str
+    binding: ToolBindingSummaryResponse
+    created_at: datetime
+
+
+class ToolVersionListResponse(BaseModel):
+    items: list[ToolVersionResponse]
+
+
 class WorkerStateSummary(BaseModel):
     pending_approval: int = 0
     online: int = 0

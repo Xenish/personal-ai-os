@@ -12,7 +12,7 @@ from sqlalchemy.engine import URL, make_url
 
 from personal_ai_os.settings import Settings
 
-EXPECTED_HEAD = "0007_operator_control_api_v1"
+EXPECTED_HEAD = "0008_tool_registry_v1a"
 EXPECTED_TABLES = {
     "alembic_version",
     "approvals",
@@ -21,6 +21,10 @@ EXPECTED_TABLES = {
     "job_attempts",
     "job_logs",
     "jobs",
+    "tool_active_versions",
+    "tool_definitions",
+    "tool_execution_bindings",
+    "tool_versions",
     "worker_credentials",
     "worker_heartbeats",
     "worker_pairings",
@@ -107,8 +111,8 @@ def test_single_step_round_trip_is_reversible(
 
     _run_alembic(alembic_url, "upgrade", "head")
     _run_alembic(alembic_url, "downgrade", "-1")
-    assert _run_alembic(alembic_url, "current") == "0006_python_script_job_v1"
-    _assert_operator_control_api_schema_absent(database_dsn)
+    assert _run_alembic(alembic_url, "current") == "0007_operator_control_api_v1"
+    _assert_tool_registry_schema_absent(database_dsn)
     _run_alembic(alembic_url, "upgrade", "head")
     _assert_schema_at_head(database_dsn)
 
@@ -230,6 +234,15 @@ def _assert_schema_at_head(database_dsn: str) -> None:
                 """
             )
             assert "idempotency_key" in {row["column_name"] for row in artifact_columns}
+
+            tool_ids = await conn.fetch("SELECT tool_id FROM tool_definitions ORDER BY tool_id")
+            assert [row["tool_id"] for row in tool_ids] == ["echo", "python_script"]
+
+            hashes = await conn.fetch(
+                "SELECT immutable_manifest_hash FROM tool_versions ORDER BY immutable_manifest_hash"
+            )
+            assert len(hashes) == 2
+            assert all(len(row["immutable_manifest_hash"]) == 64 for row in hashes)
         finally:
             await conn.close()
 
@@ -352,6 +365,49 @@ def _assert_operator_control_api_schema_absent(database_dsn: str) -> None:
                 """
             )
             assert pairing_enum == []
+        finally:
+            await conn.close()
+
+    asyncio.run(inner())
+
+
+def _assert_tool_registry_schema_absent(database_dsn: str) -> None:
+    import asyncio
+
+    async def inner() -> None:
+        conn = await asyncpg.connect(database_dsn)
+        try:
+            tool_tables = await conn.fetch(
+                """
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                  AND tablename IN (
+                    'tool_definitions',
+                    'tool_versions',
+                    'tool_execution_bindings',
+                    'tool_active_versions'
+                  )
+                """
+            )
+            assert tool_tables == []
+
+            tool_enums = await conn.fetch(
+                """
+                SELECT typname
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = 'public'
+                  AND typname IN (
+                    'tool_execution_location',
+                    'tool_binding_type',
+                    'tool_risk_level',
+                    'tool_approval_policy',
+                    'tool_deprecation_state'
+                  )
+                """
+            )
+            assert tool_enums == []
         finally:
             await conn.close()
 

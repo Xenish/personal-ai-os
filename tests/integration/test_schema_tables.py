@@ -20,6 +20,10 @@ async def test_core_tables_exist(settings: Settings) -> None:
         "job_attempts",
         "job_logs",
         "jobs",
+        "tool_active_versions",
+        "tool_definitions",
+        "tool_execution_bindings",
+        "tool_versions",
         "worker_credentials",
         "worker_heartbeats",
         "worker_pairings",
@@ -33,7 +37,16 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
     try:
         columns_by_table = await _get_columns_by_table(
             engine,
-            table_names=["workers", "jobs", "job_attempts", "job_artifacts"],
+            table_names=[
+                "workers",
+                "jobs",
+                "job_attempts",
+                "job_artifacts",
+                "tool_definitions",
+                "tool_versions",
+                "tool_execution_bindings",
+                "tool_active_versions",
+            ],
         )
     finally:
         await engine.dispose()
@@ -97,6 +110,41 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "metadata_json",
         "created_at",
     }.issubset(columns_by_table["job_artifacts"])
+    assert {"id", "tool_id", "created_at"}.issubset(columns_by_table["tool_definitions"])
+    assert {
+        "id",
+        "tool_definition_id",
+        "version",
+        "name",
+        "description",
+        "input_schema",
+        "output_schema",
+        "execution_location",
+        "required_worker_capabilities",
+        "required_trust_level",
+        "permission_scopes",
+        "risk_level",
+        "approval_policy",
+        "timeout_seconds",
+        "resource_limits",
+        "implementation_version",
+        "provenance",
+        "deprecation_state",
+        "immutable_manifest_hash",
+    }.issubset(columns_by_table["tool_versions"])
+    assert {
+        "id",
+        "tool_version_id",
+        "binding_type",
+        "job_type",
+        "execution_profile",
+    }.issubset(columns_by_table["tool_execution_bindings"])
+    assert {
+        "tool_definition_id",
+        "active_tool_version_id",
+        "enabled",
+        "updated_at",
+    }.issubset(columns_by_table["tool_active_versions"])
 
 
 async def test_job_attempts_reference_jobs_separately(settings: Settings) -> None:
