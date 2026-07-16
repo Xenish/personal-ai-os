@@ -26,6 +26,14 @@ create_artifact_manifest() {
   done < <(find "${root}" -type f -print0 | sort -z)
 }
 
+cleanup_tmp_dir() {
+  local path="${1:-}"
+
+  if [ -n "${path}" ] && [ -d "${path}" ]; then
+    rm -rf -- "${path}"
+  fi
+}
+
 main() {
   local tmp_dir=""
   local final_dir=""
@@ -47,7 +55,7 @@ main() {
   final_dir="${HOST_BACKUPS_DIR}/${timestamp}"
   mkdir -p "${tmp_dir}"
 
-  trap '[ -n "${tmp_dir}" ] && rm -rf "${tmp_dir}"' EXIT
+  trap 'cleanup_tmp_dir "${tmp_dir:-}"' EXIT
 
   compose up -d postgres >/dev/null
   wait_for_postgres_ready

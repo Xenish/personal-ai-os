@@ -137,6 +137,7 @@ def test_bootstrap_script_installs_runtime_prerequisites() -> None:
     assert "docker-buildx" in bootstrap_script
     assert "APP_RUNTIME_UID" in bootstrap_script
     assert "APP_RUNTIME_GID" in bootstrap_script
+    assert 'usermod -aG "${APP_RUNTIME_GROUP}" "${DEPLOY_USER}"' in bootstrap_script
     assert (
         'install -d -m 2770 -o "${APP_RUNTIME_UID}" -g "${APP_RUNTIME_GID}" '
         "/srv/personal-ai/artifacts" in bootstrap_script

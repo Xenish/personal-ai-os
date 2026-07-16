@@ -258,6 +258,21 @@ def _build_fake_bin(tmp_path: Path) -> Path:
         ),
     )
     _write_executable(
+        fake_bin / "tar",
+        textwrap.dedent(
+            """\
+            #!/usr/bin/env bash
+            set -euo pipefail
+            printf 'tar:%s\\n' "$*" >> "${FAKE_LOG_FILE:?}"
+            if [ "${FAKE_TAR_MODE:-ok}" = "fail" ]; then
+              echo "tar failure" >&2
+              exit 19
+            fi
+            exec /usr/bin/tar "$@"
+            """
+        ),
+    )
+    _write_executable(
         fake_bin / "date",
         textwrap.dedent(
             """\
@@ -529,6 +544,24 @@ def test_backup_cleanup_trap_does_not_mask_early_failures(tmp_path: Path) -> Non
 
     assert result.returncode != 0
     assert "tmp_dir: unbound variable" not in result.stderr
+
+
+def test_backup_cleanup_is_safe_when_tar_fails_early(tmp_path: Path) -> None:
+    fake_bin = _build_fake_bin(tmp_path)
+    env_file = _build_env_file(tmp_path)
+
+    result = _run_script(
+        HETZNER_DIR / "backup.sh",
+        env_file=env_file,
+        fake_bin=fake_bin,
+        tmp_path=tmp_path,
+        extra_env={"FAKE_TAR_MODE": "fail"},
+    )
+
+    assert result.returncode != 0
+    assert "tar failure" in result.stderr
+    assert "tmp_dir: unbound variable" not in result.stderr
+    assert not list((tmp_path / "backups").glob(".tmp-*"))
 
 
 def test_deploy_sequence_remains_backup_then_migration_then_services(tmp_path: Path) -> None:
