@@ -21,6 +21,18 @@ COPY alembic ./alembic
 
 RUN uv sync --frozen --no-dev --no-editable
 
+FROM node:22.17.1-bookworm-slim AS operator-web-builder
+
+WORKDIR /frontend/operator_web
+
+COPY operator_web/package.json operator_web/package-lock.json ./
+
+RUN npm ci
+
+COPY operator_web ./
+
+RUN npm run build
+
 FROM python-base AS runtime-base
 
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app
@@ -36,6 +48,8 @@ USER 10001:10001
 WORKDIR /app
 
 FROM runtime-base AS core-api
+
+COPY --from=operator-web-builder /frontend/operator_web/dist /app/operator_web/dist
 
 CMD ["/entrypoints/core-api.sh"]
 

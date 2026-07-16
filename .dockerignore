@@ -11,4 +11,5 @@ __pycache__
 .data
 dist
 build
-
+operator_web/node_modules
+operator_web/dist
