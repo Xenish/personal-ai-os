@@ -33,6 +33,8 @@ packages = [
     "apps/core_api",
     "apps/worker_agent",
     "apps/worker_agent_diagnostics",
+    "apps/worker_agent_pairing",
+    "apps/worker_agent_profiles",
 ]
 
 [tool.uv]
