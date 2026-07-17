@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
@@ -375,17 +375,14 @@ async def test_maintenance_liveness_does_not_overwrite_revoked_or_disabled(
     assert disabled_worker.state is WorkerState.DISABLED
 
 
-async def test_bounded_maintenance_recovery_preserves_failover_path(settings: Settings) -> None:
+async def test_bounded_maintenance_recovery_preserves_failover_path(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     await _clear_maintenance_tables(settings)
-    previous_job_lease_seconds = os.environ.get("JOB_LEASE_SECONDS")
-    os.environ["JOB_LEASE_SECONDS"] = "1"
-    try:
-        app = create_app()
-    finally:
-        if previous_job_lease_seconds is None:
-            os.environ.pop("JOB_LEASE_SECONDS", None)
-        else:
-            os.environ["JOB_LEASE_SECONDS"] = previous_job_lease_seconds
+    monkeypatch.setenv("JOB_LEASE_SECONDS", "1")
+    monkeypatch.setenv("JOB_LEASE_RENEW_INTERVAL_SECONDS", "0")
+    app = create_app()
 
     async with _client(app) as admin_client:
         worker_a_id, worker_a_credential = await _enroll_approve_online_worker(
