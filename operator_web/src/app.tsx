@@ -215,6 +215,9 @@ type ToolVersion = {
 type ToolVersionListResponse = {
 	items: ToolVersion[];
 };
+type ToolActivateVersionRequest = {
+	version: string;
+};
 type PairingCreateResponse = {
 	pairing_id: string;
 	pairing_code: string;
@@ -1866,9 +1869,15 @@ function ToolDetailPage({
 }: { api: ReturnType<typeof useApi> }): JSX.Element {
 	const { toolId = "" } = useParams();
 	const navigate = useNavigate();
+	const [refreshKey, setRefreshKey] = useState(0);
+	const [message, setMessage] = useState("");
+	const [actionError, setActionError] = useState("");
+	const [pendingAction, setPendingAction] = useState<"enable" | "disable" | "">(
+		"",
+	);
 	const detail = usePollingData(
 		() => api.request<ToolDetail>(`/api/v1/operator/tools/${toolId}`),
-		[api, toolId],
+		[api, toolId, refreshKey],
 	);
 
 	if (!toolId) {
@@ -1876,6 +1885,37 @@ function ToolDetailPage({
 	}
 
 	const tool = detail.data;
+
+	async function runMutation(action: "enable" | "disable"): Promise<void> {
+		if (!tool) {
+			return;
+		}
+		const confirmed = window.confirm(
+			`Confirm ${action} for tool ${tool.tool_id}?`,
+		);
+		if (!confirmed) {
+			return;
+		}
+		setPendingAction(action);
+		setMessage("");
+		setActionError("");
+		try {
+			const updated = await api.request<ToolDetail>(
+				`/api/v1/operator/tools/${toolId}/${action}`,
+				{ method: "POST" },
+			);
+			setMessage(
+				`Tool ${updated.tool_id} is now ${updated.enabled ? "enabled" : "disabled"}.`,
+			);
+			setRefreshKey((current) => current + 1);
+		} catch (error) {
+			setActionError(
+				error instanceof Error ? error.message : "Tool mutation failed.",
+			);
+		} finally {
+			setPendingAction("");
+		}
+	}
 
 	return (
 		<section className="stack">
@@ -1905,7 +1945,14 @@ function ToolDetailPage({
 				snapshot. Runtime Binding = mapping from the active tool version to the
 				existing job system.
 			</div>
+			<div className="banner info">
+				Registry enable/disable is currently administrative only. It does not
+				yet change direct job APIs, existing jobs or worker execution. That
+				integration belongs to Tool Binding V1.
+			</div>
 			{detail.error ? <div className="banner error">{detail.error}</div> : null}
+			{actionError ? <div className="banner error">{actionError}</div> : null}
+			{message ? <div className="banner info">{message}</div> : null}
 			{detail.loading && !tool ? (
 				<div className="empty-state">Loading tool detail…</div>
 			) : null}
@@ -1940,6 +1987,29 @@ function ToolDetailPage({
 									<strong>Created</strong>
 									<span>{formatDateTime(tool.created_at)}</span>
 								</div>
+							</div>
+							<div className="inline-actions section-spacing">
+								{tool.enabled ? (
+									<button
+										className="ghost-button"
+										disabled={pendingAction !== ""}
+										onClick={() => void runMutation("disable")}
+										type="button"
+									>
+										{pendingAction === "disable"
+											? "Disabling…"
+											: "Disable tool"}
+									</button>
+								) : (
+									<button
+										className="button"
+										disabled={pendingAction !== ""}
+										onClick={() => void runMutation("enable")}
+										type="button"
+									>
+										{pendingAction === "enable" ? "Enabling…" : "Enable tool"}
+									</button>
+								)}
 							</div>
 						</div>
 						<div className="panel">
@@ -2074,16 +2144,52 @@ function ToolVersionsPage({
 }: { api: ReturnType<typeof useApi> }): JSX.Element {
 	const { toolId = "" } = useParams();
 	const navigate = useNavigate();
+	const [refreshKey, setRefreshKey] = useState(0);
+	const [message, setMessage] = useState("");
+	const [actionError, setActionError] = useState("");
+	const [pendingVersion, setPendingVersion] = useState("");
 	const versions = usePollingData(
 		() =>
 			api.request<ToolVersionListResponse>(
 				`/api/v1/operator/tools/${toolId}/versions`,
 			),
-		[api, toolId],
+		[api, toolId, refreshKey],
 	);
 
 	if (!toolId) {
 		return <Navigate to="/tools" replace />;
+	}
+
+	async function activateVersion(version: string): Promise<void> {
+		const confirmed = window.confirm(
+			`Confirm activation of version ${version} for tool ${toolId}?`,
+		);
+		if (!confirmed) {
+			return;
+		}
+		setPendingVersion(version);
+		setMessage("");
+		setActionError("");
+		try {
+			const updated = await api.request<ToolDetail>(
+				`/api/v1/operator/tools/${toolId}/activate-version`,
+				{
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						version,
+					} satisfies ToolActivateVersionRequest),
+				},
+			);
+			setMessage(`Active version updated to ${updated.active_version}.`);
+			setRefreshKey((current) => current + 1);
+		} catch (error) {
+			setActionError(
+				error instanceof Error ? error.message : "Tool mutation failed.",
+			);
+		} finally {
+			setPendingVersion("");
+		}
 	}
 
 	return (
@@ -2110,8 +2216,11 @@ function ToolVersionsPage({
 			</header>
 			<div className="banner info">
 				Version history is read-only. Active-version switching is not available
-				in Tool Registry V1B.
+				in direct execution paths yet. Registry activation only updates the
+				active pointer; Tool Binding V1 will define runtime enforcement.
 			</div>
+			{actionError ? <div className="banner error">{actionError}</div> : null}
+			{message ? <div className="banner info">{message}</div> : null}
 			{versions.error ? (
 				<div className="banner error">{versions.error}</div>
 			) : null}
@@ -2222,6 +2331,23 @@ function ToolVersionsPage({
 										>
 											{version.required_trust_level}
 										</span>
+									</div>
+									<div>
+										<strong>Version control</strong>
+										{version.is_active ? (
+											<span className="meta">Already active</span>
+										) : (
+											<button
+												className="ghost-button"
+												disabled={pendingVersion !== ""}
+												onClick={() => void activateVersion(version.version)}
+												type="button"
+											>
+												{pendingVersion === version.version
+													? "Activating…"
+													: "Activate version"}
+											</button>
+										)}
 									</div>
 								</div>
 							</div>

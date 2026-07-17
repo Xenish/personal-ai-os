@@ -80,6 +80,10 @@ class ToolVersionListResponse(BaseModel):
     items: list[ToolVersionResponse]
 
 
+class ToolActivateVersionRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=50)
+
+
 class WorkerStateSummary(BaseModel):
     pending_approval: int = 0
     online: int = 0

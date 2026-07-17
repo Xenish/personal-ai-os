@@ -25,6 +25,7 @@ from personal_ai_os.api.schemas.operator import (
     JobSummaryResponse,
     OperatorSummaryResponse,
     RecentFailureResponse,
+    ToolActivateVersionRequest,
     ToolDetailResponse,
     ToolListResponse,
     ToolSummaryResponse,
@@ -114,6 +115,43 @@ async def list_tool_versions(
     return ToolVersionListResponse(
         items=[ToolVersionResponse.model_validate(item) for item in items]
     )
+
+
+@router.post("/tools/{tool_id}/enable", response_model=ToolDetailResponse)
+async def enable_tool(
+    tool_id: str,
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+) -> ToolDetailResponse:
+    try:
+        item = await service.enable_tool(tool_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ToolDetailResponse.model_validate(item)
+
+
+@router.post("/tools/{tool_id}/disable", response_model=ToolDetailResponse)
+async def disable_tool(
+    tool_id: str,
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+) -> ToolDetailResponse:
+    try:
+        item = await service.disable_tool(tool_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ToolDetailResponse.model_validate(item)
+
+
+@router.post("/tools/{tool_id}/activate-version", response_model=ToolDetailResponse)
+async def activate_tool_version(
+    tool_id: str,
+    payload: ToolActivateVersionRequest,
+    service: Annotated[ToolRegistryService, Depends(get_tool_registry_service)],
+) -> ToolDetailResponse:
+    try:
+        item = await service.activate_tool_version(tool_id, version=payload.version)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ToolDetailResponse.model_validate(item)
 
 
 @router.get("/workers", response_model=WorkerListResponse)

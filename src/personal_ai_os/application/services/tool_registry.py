@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_ai_os.application.errors import NotFoundError
 from personal_ai_os.application.pagination import encode_cursor, normalize_page_size
+from personal_ai_os.persistence.models.audit import AuditEvent
 from personal_ai_os.persistence.repositories.tool_registry import (
     ToolListItemRecord,
+    ToolMutationRecord,
     ToolRegistryRepository,
     ToolVersionRecord,
 )
@@ -23,6 +25,7 @@ class CursorListResult[T]:
 
 class ToolRegistryService:
     def __init__(self, session: AsyncSession, settings: Settings) -> None:
+        self._session = session
         self._repository = ToolRegistryRepository(session)
         self._settings = settings
 
@@ -67,6 +70,66 @@ class ToolRegistryService:
         if not items:
             raise NotFoundError("tool not found")
         return [_serialize_tool_version(item) for item in items]
+
+    async def enable_tool(self, tool_id: str) -> dict[str, Any]:
+        return await self._set_tool_enabled(tool_id, enabled=True)
+
+    async def disable_tool(self, tool_id: str) -> dict[str, Any]:
+        return await self._set_tool_enabled(tool_id, enabled=False)
+
+    async def activate_tool_version(self, tool_id: str, *, version: str) -> dict[str, Any]:
+        record = await self._get_mutation_record(tool_id)
+        target_version = await self._repository.get_tool_version_for_definition(
+            tool_definition_id=record.definition.id,
+            version=version,
+        )
+        if target_version is None:
+            raise NotFoundError("tool version not found")
+        if target_version.id == record.active_pointer.active_tool_version_id:
+            return await self.get_tool_detail(tool_id)
+
+        previous_active_version = record.active_version.version
+        record.active_pointer.active_tool_version_id = target_version.id
+        self._session.add(
+            _tool_audit(
+                "tool_version_activated",
+                tool_id=tool_id,
+                payload={
+                    "tool_id": tool_id,
+                    "previous_active_version": previous_active_version,
+                    "new_active_version": target_version.version,
+                },
+            )
+        )
+        await self._session.commit()
+        return await self.get_tool_detail(tool_id)
+
+    async def _set_tool_enabled(self, tool_id: str, *, enabled: bool) -> dict[str, Any]:
+        record = await self._get_mutation_record(tool_id)
+        if record.active_pointer.enabled is enabled:
+            return await self.get_tool_detail(tool_id)
+
+        previous_enabled = bool(record.active_pointer.enabled)
+        record.active_pointer.enabled = enabled
+        self._session.add(
+            _tool_audit(
+                "tool_enabled" if enabled else "tool_disabled",
+                tool_id=tool_id,
+                payload={
+                    "tool_id": tool_id,
+                    "previous_enabled": previous_enabled,
+                    "new_enabled": enabled,
+                },
+            )
+        )
+        await self._session.commit()
+        return await self.get_tool_detail(tool_id)
+
+    async def _get_mutation_record(self, tool_id: str) -> ToolMutationRecord:
+        record = await self._repository.get_tool_mutation_record_for_update(tool_id)
+        if record is None:
+            raise NotFoundError("tool not found")
+        return record
 
 
 def _serialize_tool_list_item(item: ToolListItemRecord) -> dict[str, Any]:
@@ -137,3 +200,19 @@ def _binding_summary(binding: Any) -> dict[str, Any]:
         "job_type": binding.job_type,
         "execution_profile": binding.execution_profile,
     }
+
+
+def _tool_audit(
+    event_type: str,
+    *,
+    tool_id: str,
+    payload: dict[str, Any],
+) -> AuditEvent:
+    return AuditEvent(
+        event_type=event_type,
+        actor_type="admin",
+        actor_id="admin",
+        resource_type="tool",
+        resource_id=tool_id,
+        payload=payload,
+    )

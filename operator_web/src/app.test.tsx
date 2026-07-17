@@ -153,6 +153,50 @@ const toolVersionsResponse = {
 	],
 };
 
+const enabledToolDetailResponse = {
+	...toolDetailResponse,
+	enabled: true,
+};
+
+const disabledToolDetailResponse = {
+	...toolDetailResponse,
+	enabled: false,
+};
+
+const toolVersionsBeforeActivation = {
+	items: [
+		{
+			...toolVersionsResponse.items[0],
+			version: "1.1.0",
+			is_active: false,
+			deprecation_state: "deprecated",
+		},
+		{
+			...toolVersionsResponse.items[1],
+			version: "1.0.0",
+			is_active: true,
+			deprecation_state: "active",
+		},
+	],
+};
+
+const toolVersionsAfterActivation = {
+	items: [
+		{
+			...toolVersionsResponse.items[0],
+			version: "1.1.0",
+			is_active: true,
+			deprecation_state: "active",
+		},
+		{
+			...toolVersionsResponse.items[1],
+			version: "1.0.0",
+			is_active: false,
+			deprecation_state: "deprecated",
+		},
+	],
+};
+
 describe("Operator Web V1", () => {
 	beforeEach(() => {
 		sessionStorage.clear();
@@ -720,9 +764,10 @@ describe("Operator Web V1", () => {
 		expect(screen.getByText(/"script_artifact_id"/)).toBeInTheDocument();
 		expect(screen.getByText(/"exit_code"/)).toBeInTheDocument();
 		expect(
-			screen.queryByRole("button", {
-				name: /enable|disable|activate|approve/i,
-			}),
+			screen.getByRole("button", { name: "Enable tool" }),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /run tool|invoke|execute/i }),
 		).not.toBeInTheDocument();
 	});
 
@@ -748,9 +793,10 @@ describe("Operator Web V1", () => {
 			screen.getByText("job_type / python_script / python-safe-offline-v1"),
 		).toBeInTheDocument();
 		expect(
-			screen.queryByRole("button", {
-				name: /activate|rollback|enable|disable/i,
-			}),
+			screen.getByRole("button", { name: "Activate version" }),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /run tool|invoke|execute/i }),
 		).not.toBeInTheDocument();
 	});
 
@@ -820,5 +866,160 @@ describe("Operator Web V1", () => {
 		expect(
 			await screen.findByText("job_type / python_script"),
 		).toBeInTheDocument();
+	});
+
+	it("confirms and disables a tool from detail", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(enabledToolDetailResponse)),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(disabledToolDetailResponse)),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(disabledToolDetailResponse)),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+		renderApp("/tools/tool.python_script");
+
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Disable tool" }),
+		);
+
+		expect(confirmSpy).toHaveBeenCalledWith(
+			"Confirm disable for tool tool.python_script?",
+		);
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/v1/operator/tools/tool.python_script/disable",
+			expect.objectContaining({ method: "POST", headers: expect.any(Headers) }),
+		);
+		expect(
+			await screen.findByText("Tool tool.python_script is now disabled."),
+		).toBeInTheDocument();
+	});
+
+	it("does not send a mutation request when tool confirmation is cancelled", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(
+				new Response(JSON.stringify(enabledToolDetailResponse)),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		vi.spyOn(window, "confirm").mockReturnValue(false);
+
+		renderApp("/tools/tool.python_script");
+
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Disable tool" }),
+		);
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("disables mutation controls while a tool mutation is pending", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		let resolveMutation: ((response: Response) => void) | undefined;
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(enabledToolDetailResponse)),
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<Response>((resolve) => {
+						resolveMutation = resolve;
+					}),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(disabledToolDetailResponse)),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+
+		renderApp("/tools/tool.python_script");
+
+		const button = await screen.findByRole("button", { name: "Disable tool" });
+		await userEvent.click(button);
+
+		expect(screen.getByRole("button", { name: "Disabling…" })).toBeDisabled();
+		await userEvent.click(screen.getByRole("button", { name: "Disabling…" }));
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+
+		resolveMutation?.(new Response(JSON.stringify(disabledToolDetailResponse)));
+		expect(
+			await screen.findByText("Tool tool.python_script is now disabled."),
+		).toBeInTheDocument();
+	});
+
+	it("renders activation success and refreshes the active-version indicator", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(toolVersionsBeforeActivation)),
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({
+						...toolDetailResponse,
+						active_version: "1.1.0",
+					}),
+				),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(toolVersionsAfterActivation)),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+
+		renderApp("/tools/tool.python_script/versions");
+
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Activate version" }),
+		);
+
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/v1/operator/tools/tool.python_script/activate-version",
+			expect.objectContaining({ method: "POST", headers: expect.any(Headers) }),
+		);
+		expect(
+			await screen.findByText("Active version updated to 1.1.0."),
+		).toBeInTheDocument();
+		expect(screen.getAllByText("active").length).toBeGreaterThanOrEqual(1);
+	});
+
+	it("renders tool mutation errors without optimistic success", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify(toolVersionsBeforeActivation)),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ detail: "tool version not found" }), {
+					status: 404,
+					statusText: "Not Found",
+				}),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+		vi.spyOn(window, "confirm").mockReturnValue(true);
+
+		renderApp("/tools/tool.python_script/versions");
+
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Activate version" }),
+		);
+
+		expect(
+			await screen.findByText("tool version not found"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText("Active version updated to 1.1.0."),
+		).not.toBeInTheDocument();
 	});
 });

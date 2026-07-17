@@ -32,6 +32,13 @@ class ToolVersionRecord:
     is_active: bool
 
 
+@dataclass(frozen=True)
+class ToolMutationRecord:
+    definition: ToolDefinition
+    active_pointer: ToolActiveVersion
+    active_version: ToolVersion
+
+
 class ToolRegistryRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -130,3 +137,47 @@ class ToolRegistryRepository:
             )
             for row in result
         ]
+
+    async def get_tool_mutation_record_for_update(
+        self,
+        tool_id: str,
+    ) -> ToolMutationRecord | None:
+        stmt = (
+            select(
+                ToolDefinition,
+                ToolActiveVersion,
+                ToolVersion,
+            )
+            .select_from(ToolDefinition)
+            .join(ToolActiveVersion, ToolActiveVersion.tool_definition_id == ToolDefinition.id)
+            .join(ToolVersion, ToolVersion.id == ToolActiveVersion.active_tool_version_id)
+            .where(ToolDefinition.tool_id == tool_id)
+            .limit(1)
+            .with_for_update(of=ToolActiveVersion)
+        )
+        result = await self._session.execute(stmt)
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return ToolMutationRecord(
+            definition=row[0],
+            active_pointer=row[1],
+            active_version=row[2],
+        )
+
+    async def get_tool_version_for_definition(
+        self,
+        *,
+        tool_definition_id: Any,
+        version: str,
+    ) -> ToolVersion | None:
+        stmt = (
+            select(ToolVersion)
+            .where(
+                ToolVersion.tool_definition_id == tool_definition_id,
+                ToolVersion.version == version,
+            )
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
