@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -133,6 +134,16 @@ class IpcResponse(BaseModel):
     ok: bool
     result: dict[str, object] | None = None
     error: dict[str, str] | None = None
+
+
+class IpcPostResponseHook(Protocol):
+    async def __call__(self) -> object: ...
+
+
+@dataclass(frozen=True, slots=True)
+class IpcHandlerResult:
+    response: IpcResponse
+    after_response: IpcPostResponseHook | None = None
 
 
 @dataclass(frozen=True, slots=True)

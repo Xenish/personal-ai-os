@@ -23,21 +23,27 @@ from personal_ai_os.worker.runtime import ActiveAttempt, WorkerRuntime
 
 @dataclass
 class FakeApiClient:
-    claimed_jobs: list[ClaimedJob] = field(default_factory=list)
+    claimed_jobs: list[ClaimedJob | None] = field(default_factory=list)
     worker_heartbeats: list[dict[str, Any]] = field(default_factory=list)
     renewed_attempts: list[dict[str, Any]] = field(default_factory=list)
     completed_attempts: list[dict[str, Any]] = field(default_factory=list)
     failed_attempts: list[dict[str, Any]] = field(default_factory=list)
+    heartbeat_errors: list[Exception] = field(default_factory=list)
     closed: bool = False
     claim_calls: int = 0
     lease_lost_on_renew: bool = False
     lease_lost_on_complete: bool = False
     claim_error: Exception | None = None
+    heartbeat_blocker: asyncio.Event | None = None
 
     async def close(self) -> None:
         self.closed = True
 
     async def send_worker_heartbeat(self, payload: dict[str, Any]) -> None:
+        if self.heartbeat_blocker is not None:
+            await self.heartbeat_blocker.wait()
+        if self.heartbeat_errors:
+            raise self.heartbeat_errors.pop(0)
         self.worker_heartbeats.append(payload)
 
     async def claim_job(self) -> ClaimedJob | None:
@@ -140,6 +146,33 @@ class SlowHandler:
         }
 
 
+class FlakyPrepareHandler:
+    def __init__(self) -> None:
+        self.prepare_calls = 0
+        self.execute_calls = 0
+
+    @property
+    def effective_capabilities(self) -> list[str]:
+        return ["python_script_v1"] if self.prepare_calls >= 2 else []
+
+    async def prepare(self) -> bool:
+        self.prepare_calls += 1
+        return self.prepare_calls >= 2
+
+    async def execute(
+        self,
+        claimed_job: ClaimedJob,
+        worker_id: str,
+        cancellation_event: asyncio.Event,
+    ) -> dict[str, Any]:
+        del cancellation_event
+        self.execute_calls += 1
+        return {
+            "job_type": claimed_job.job_type,
+            "worker_id": worker_id,
+        }
+
+
 async def test_echo_job_handler_returns_expected_result() -> None:
     handler = EchoJobHandler(executed_at_provider=lambda: datetime(2026, 7, 14, tzinfo=UTC))
 
@@ -189,11 +222,11 @@ async def test_echo_job_handler_rejects_invalid_payload() -> None:
 async def test_worker_runtime_run_once_returns_false_when_no_job(settings: Settings) -> None:
     api_client = FakeApiClient()
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
-    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
     assert processed is False
+    assert len(api_client.worker_heartbeats) == 1
     assert api_client.completed_attempts == []
     assert api_client.failed_attempts == []
 
@@ -214,11 +247,11 @@ async def test_worker_runtime_fails_unsupported_job_type(settings: Settings) -> 
         ]
     )
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
-    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
     assert processed is True
+    assert len(api_client.worker_heartbeats) == 1
     assert api_client.completed_attempts == []
     assert len(api_client.failed_attempts) == 1
     assert api_client.failed_attempts[0]["attempt_id"] == attempt_id
@@ -226,12 +259,54 @@ async def test_worker_runtime_fails_unsupported_job_type(settings: Settings) -> 
     assert api_client.failed_attempts[0]["retryable"] is False
 
 
-def test_worker_runtime_builds_expected_heartbeat_payload(settings: Settings) -> None:
+async def test_worker_runtime_retries_optional_handler_preparation_until_available(
+    settings: Settings,
+) -> None:
+    attempt_id = uuid.uuid4()
+    handler = FlakyPrepareHandler()
+    api_client = FakeApiClient(
+        claimed_jobs=[
+            None,
+            ClaimedJob(
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                job_type="python_script",
+                payload={"message": "merhaba"},
+                lease_token="lease-token",
+                lease_expires_at=datetime.now(UTC),
+                attempt_number=1,
+            ),
+        ]
+    )
+    runtime = WorkerRuntime(
+        settings=settings,
+        api_client=cast(Any, api_client),
+        handlers={"echo": EchoJobHandler(), "python_script": handler},
+    )
+
+    first_processed = await runtime.run_once()
+    first_payload = runtime.build_worker_heartbeat_payload()
+    second_processed = await runtime.run_once()
+    second_payload = runtime.build_worker_heartbeat_payload()
+
+    assert first_processed is False
+    assert second_processed is True
+    assert handler.prepare_calls == 2
+    assert handler.execute_calls == 1
+    assert first_payload["supported_job_types"] == ["echo"]
+    assert first_payload["effective_capabilities"] == []
+    assert second_payload["supported_job_types"] == ["echo", "python_script"]
+    assert second_payload["effective_capabilities"] == ["python_script_v1"]
+    assert api_client.completed_attempts[0]["attempt_id"] == attempt_id
+
+
+async def test_worker_runtime_builds_expected_heartbeat_payload(settings: Settings) -> None:
     runtime = WorkerRuntime(
         settings=settings,
         api_client=cast(Any, FakeApiClient()),
         handlers={"echo": EchoJobHandler()},
     )
+    await runtime._prepare_handlers()
 
     payload = runtime.build_worker_heartbeat_payload()
 
@@ -302,11 +377,11 @@ async def test_worker_runtime_handles_job_execution_error(settings: Settings) ->
         api_client=cast(Any, api_client),
         handlers={"echo": InvalidPayloadHandler()},
     )
-    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
     assert processed is True
+    assert len(api_client.worker_heartbeats) == 1
     assert api_client.completed_attempts == []
     assert len(api_client.failed_attempts) == 1
     assert api_client.failed_attempts[0]["attempt_id"] == attempt_id
@@ -357,11 +432,11 @@ async def test_worker_runtime_does_not_submit_completion_after_lease_loss(
         api_client=cast(Any, api_client),
         handlers={"echo": SlowHandler()},
     )
-    runtime._heartbeat_ready.set()
 
     processed = await runtime.run_once()
 
     assert processed is True
+    assert len(api_client.worker_heartbeats) == 1
     assert api_client.renewed_attempts == []
     assert api_client.completed_attempts == []
     assert api_client.failed_attempts == []
@@ -400,7 +475,6 @@ async def test_worker_runtime_shutdown_does_not_complete_running_job(
         api_client=cast(Any, api_client),
         handlers={"echo": SlowHandler()},
     )
-    runtime._heartbeat_ready.set()
 
     execution_task = asyncio.create_task(runtime.run_once())
     await asyncio.sleep(0.01)
@@ -417,16 +491,124 @@ async def test_worker_runtime_waits_for_heartbeat_before_claim(settings: Setting
     api_client = FakeApiClient()
     runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
 
-    task = asyncio.create_task(runtime.run_once())
-    await asyncio.sleep(0)
+    processed = await runtime.run_once()
 
-    assert api_client.claim_calls == 0
+    assert processed is False
+    assert len(api_client.worker_heartbeats) == 1
+    assert api_client.claim_calls == 1
+    assert runtime._heartbeat_ready.is_set() is True
 
+
+async def test_worker_runtime_open_heartbeat_gate_skips_duplicate_initial_heartbeat(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient()
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
     runtime._heartbeat_ready.set()
-    processed = await task
+    runtime._heartbeat_success_count = 1
+
+    processed = await runtime.run_once()
 
     assert processed is False
     assert api_client.claim_calls == 1
+    assert api_client.worker_heartbeats == []
+
+
+async def test_worker_runtime_concurrent_initial_heartbeat_attempts_are_serialized(
+    settings: Settings,
+) -> None:
+    blocker = asyncio.Event()
+    api_client = FakeApiClient(heartbeat_blocker=blocker)
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+
+    first_task = asyncio.create_task(runtime._ensure_initial_heartbeat())
+    second_task = asyncio.create_task(runtime._ensure_initial_heartbeat())
+    await asyncio.sleep(0)
+
+    assert runtime._heartbeat_attempt_count == 1
+    assert len(api_client.worker_heartbeats) == 0
+
+    blocker.set()
+    await asyncio.gather(first_task, second_task)
+
+    assert runtime._heartbeat_success_count == 1
+    assert runtime._heartbeat_ready.is_set() is True
+    assert len(api_client.worker_heartbeats) == 1
+
+
+async def test_worker_runtime_initial_heartbeat_failure_does_not_hang_forever(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient(
+        heartbeat_errors=[WorkerTransientError("temporary heartbeat failure")]
+    )
+    runtime = WorkerRuntime(settings=settings, api_client=cast(Any, api_client))
+
+    with pytest.raises(WorkerTransientError):
+        await asyncio.wait_for(runtime.run_once(), timeout=1)
+
+    assert runtime._heartbeat_ready.is_set() is False
+    assert api_client.claim_calls == 0
+
+
+async def test_worker_runtime_heartbeat_loop_retries_after_transient_error(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient(
+        heartbeat_errors=[WorkerTransientError("temporary heartbeat failure")]
+    )
+    runtime = WorkerRuntime(
+        settings=settings.model_copy(update={"worker_heartbeat_interval_seconds": 0}),
+        api_client=cast(Any, api_client),
+        handlers={"echo": EchoJobHandler()},
+        random_uniform=lambda _min, _max: 4.0,
+    )
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(timeout: float) -> None:
+        sleep_calls.append(timeout)
+        if len(sleep_calls) >= 2:
+            runtime.request_shutdown()
+        await asyncio.sleep(0)
+
+    runtime._sleep_until_shutdown = fake_sleep  # type: ignore[method-assign]
+
+    await runtime._worker_heartbeat_loop()
+
+    assert runtime._heartbeat_success_count >= 1
+    assert runtime._heartbeat_ready.is_set() is True
+    assert len(api_client.worker_heartbeats) >= 1
+    assert sleep_calls[0] == 8.0
+    assert 0 in sleep_calls
+
+
+async def test_worker_runtime_heartbeat_loop_retries_after_unexpected_error(
+    settings: Settings,
+) -> None:
+    api_client = FakeApiClient(heartbeat_errors=[RuntimeError("boom")])
+    runtime = WorkerRuntime(
+        settings=settings.model_copy(update={"worker_heartbeat_interval_seconds": 0}),
+        api_client=cast(Any, api_client),
+        handlers={"echo": EchoJobHandler()},
+        random_uniform=lambda _min, _max: 5.0,
+    )
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(timeout: float) -> None:
+        sleep_calls.append(timeout)
+        if len(sleep_calls) >= 2:
+            runtime.request_shutdown()
+        await asyncio.sleep(0)
+
+    runtime._sleep_until_shutdown = fake_sleep  # type: ignore[method-assign]
+
+    await runtime._worker_heartbeat_loop()
+
+    assert runtime._heartbeat_success_count >= 1
+    assert runtime._heartbeat_ready.is_set() is True
+    assert len(api_client.worker_heartbeats) >= 1
+    assert sleep_calls[0] == 10.0
+    assert 0 in sleep_calls
 
 
 async def test_worker_runtime_claim_conflict_is_non_fatal(settings: Settings) -> None:
@@ -447,6 +629,7 @@ async def test_worker_runtime_claim_conflict_is_non_fatal(settings: Settings) ->
     processed = await runtime.run_once()
 
     assert processed is False
+    assert api_client.worker_heartbeats == []
     assert api_client.claim_calls == 1
     assert sleeps == [4.0]
     assert runtime._running is True
@@ -472,6 +655,7 @@ async def test_worker_runtime_transient_claim_failure_uses_bounded_backoff(
     processed = await runtime.run_once()
 
     assert processed is False
+    assert api_client.worker_heartbeats == []
     assert api_client.claim_calls == 1
     assert sleeps == [15.0]
     assert runtime._running is True
@@ -489,4 +673,5 @@ async def test_worker_runtime_authentication_failure_remains_fatal(
     with pytest.raises(WorkerAuthenticationError):
         await runtime.run_once()
 
+    assert api_client.worker_heartbeats == []
     assert runtime._running is False

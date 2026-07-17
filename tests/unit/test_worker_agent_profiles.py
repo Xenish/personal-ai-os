@@ -306,6 +306,27 @@ def test_delete_profile_removes_only_selected_profile(tmp_path: Path) -> None:
     assert payload["default_profile_id"] is None
 
 
+def test_runtime_configuration_persists_and_can_be_cleared(tmp_path: Path) -> None:
+    store = InMemoryCredentialStore()
+    _store_identity(store, profile_id="primary")
+    manager = _build_manager(tmp_path, store=store)
+
+    updated = manager.set_runtime_configuration(
+        "primary",
+        WorkerRuntimeConfiguration(
+            sandbox_image_reference=(
+                "registry.example.com/personal-ai-os/python-safe-offline"
+                "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+            )
+        ),
+    )
+    cleared = manager.clear_runtime_configuration("primary")
+
+    assert updated.runtime_configuration is not None
+    assert updated.runtime_configuration.sandbox_image_reference is not None
+    assert cleared.runtime_configuration is None
+
+
 def test_reset_requires_explicit_confirmation(tmp_path: Path) -> None:
     store = InMemoryCredentialStore()
     _store_identity(store, profile_id="primary")
@@ -385,6 +406,23 @@ def test_cli_delete_requires_confirm(capsys: pytest.CaptureFixture[str]) -> None
     assert args.confirm is False
     print(json.dumps({"code": "RESET_CONFIRMATION_REQUIRED"}))
     assert "RESET_CONFIRMATION_REQUIRED" in capsys.readouterr().out
+
+
+def test_cli_parser_supports_set_runtime() -> None:
+    parser = profiles_cli_main.build_parser()
+
+    args = parser.parse_args(
+        [
+            "set-runtime",
+            "primary",
+            "--sandbox-image-reference",
+            "registry.example.com/personal-ai-os/python-safe-offline"
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ]
+    )
+
+    assert args.command == "set-runtime"
+    assert args.profile_id == "primary"
 
 
 def test_custom_store_health_can_be_mocked() -> None:

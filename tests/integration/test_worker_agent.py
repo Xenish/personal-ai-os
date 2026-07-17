@@ -16,6 +16,7 @@ from personal_ai_os.domain.workers.types import WorkerState
 from personal_ai_os.persistence.db import DatabaseSessionFactory
 from personal_ai_os.persistence.models.audit import AuditEvent
 from personal_ai_os.persistence.models.jobs import Job, JobAttempt
+from personal_ai_os.persistence.models.tools import ToolActiveVersion, ToolDefinition
 from personal_ai_os.persistence.models.workers import Worker, WorkerCredential, WorkerHeartbeat
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import CoreApiClient
@@ -23,8 +24,32 @@ from personal_ai_os.worker.handlers import EchoJobHandler
 from personal_ai_os.worker.runtime import WorkerRuntime
 
 
+class BlockingEchoJobHandler:
+    def __init__(
+        self,
+        *,
+        started: asyncio.Event,
+        release: asyncio.Event,
+        delegate: EchoJobHandler | None = None,
+    ) -> None:
+        self._started = started
+        self._release = release
+        self._delegate = delegate or EchoJobHandler()
+
+    async def execute(
+        self,
+        claimed_job,
+        worker_id: str,
+        cancellation_event: asyncio.Event,
+    ) -> dict[str, object]:
+        self._started.set()
+        await self._release.wait()
+        return await self._delegate.execute(claimed_job, worker_id, cancellation_event)
+
+
 async def test_worker_runtime_executes_echo_job_and_completes_it(settings: Settings) -> None:
     await _clear_worker_agent_tables(settings)
+    await _set_echo_tool_enabled(settings, enabled=True)
     app = create_app()
 
     async with _client(app) as admin_client:
@@ -82,6 +107,7 @@ async def test_worker_runtime_executes_echo_job_and_completes_it(settings: Setti
 
 async def test_worker_runtime_marks_invalid_echo_payload_failed(settings: Settings) -> None:
     await _clear_worker_agent_tables(settings)
+    await _set_echo_tool_enabled(settings, enabled=True)
     app = create_app()
 
     async with _client(app) as admin_client:
@@ -133,6 +159,7 @@ async def test_worker_runtime_marks_invalid_echo_payload_failed(settings: Settin
 
 async def test_worker_runtime_renews_lease_and_reports_busy_then_online(settings: Settings) -> None:
     await _clear_worker_agent_tables(settings)
+    await _set_echo_tool_enabled(settings, enabled=True)
     app = create_app()
 
     async with _client(app) as admin_client:
@@ -151,6 +178,8 @@ async def test_worker_runtime_renews_lease_and_reports_busy_then_online(settings
             "job_lease_renew_interval_seconds": 0,
         }
     )
+    started = asyncio.Event()
+    release = asyncio.Event()
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -165,20 +194,31 @@ async def test_worker_runtime_renews_lease_and_reports_busy_then_online(settings
                 worker_bearer_token=credential,
                 http_client=http_client,
             ),
-            handlers={"echo": EchoJobHandler(delay_seconds=0.05)},
+            handlers={
+                "echo": BlockingEchoJobHandler(
+                    started=started,
+                    release=release,
+                    delegate=EchoJobHandler(delay_seconds=0.05),
+                )
+            },
         )
         execution_task = asyncio.create_task(runtime.run_once())
-        await asyncio.sleep(0.01)
-        running_worker = await _get_worker(settings, worker_id)
-        assert running_worker is not None
+        await asyncio.wait_for(started.wait(), timeout=1)
+        running_worker = await _wait_for_worker_state(
+            settings,
+            worker_id,
+            WorkerState.BUSY,
+            timeout=1,
+        )
         assert running_worker.state is WorkerState.BUSY
-        processed = await execution_task
+        release.set()
+        processed = await asyncio.wait_for(execution_task, timeout=2)
 
     assert processed is True
 
     attempt = await _get_latest_attempt_for_job(settings, job_id)
     job = await _get_job(settings, job_id)
-    worker = await _get_worker(settings, worker_id)
+    worker = await _wait_for_worker_state(settings, worker_id, WorkerState.ONLINE, timeout=1)
     audit_events = await _get_audit_events(settings)
     assert attempt is not None
     assert job is not None
@@ -192,6 +232,7 @@ async def test_worker_runtime_renews_lease_and_reports_busy_then_online(settings
 
 async def test_real_failover_between_two_workers_rejects_stale_result(settings: Settings) -> None:
     await _clear_worker_agent_tables(settings)
+    await _set_echo_tool_enabled(settings, enabled=True)
     previous_job_lease_seconds = os.environ.get("JOB_LEASE_SECONDS")
     os.environ["JOB_LEASE_SECONDS"] = "1"
     try:
@@ -350,7 +391,7 @@ async def _create_job(
             "max_attempts": max_attempts,
         },
     )
-    assert response.status_code == 201
+    assert response.status_code == 201, response.text
     return uuid.UUID(response.json()["job_id"])
 
 
@@ -366,6 +407,20 @@ async def _clear_worker_agent_tables(settings: Settings) -> None:
             Worker,
         ):
             await session.execute(delete(model))
+        await session.commit()
+    await db_factory.engine.dispose()
+
+
+async def _set_echo_tool_enabled(settings: Settings, *, enabled: bool) -> None:
+    db_factory = DatabaseSessionFactory(settings.database_url)
+    async with db_factory.session() as session:
+        definition_id = await session.scalar(
+            select(ToolDefinition.id).where(ToolDefinition.tool_id == "echo").limit(1)
+        )
+        assert definition_id is not None
+        active = await session.get(ToolActiveVersion, definition_id)
+        assert active is not None
+        active.enabled = enabled
         await session.commit()
     await db_factory.engine.dispose()
 
@@ -394,6 +449,21 @@ async def _get_worker(settings: Settings, worker_id: uuid.UUID) -> Worker | None
         worker = await session.get(Worker, worker_id)
     await db_factory.engine.dispose()
     return worker
+
+
+async def _wait_for_worker_state(
+    settings: Settings,
+    worker_id: uuid.UUID,
+    expected: WorkerState,
+    *,
+    timeout: float,
+) -> Worker:
+    async with asyncio.timeout(timeout):
+        while True:
+            worker = await _get_worker(settings, worker_id)
+            if worker is not None and worker.state is expected:
+                return worker
+            await asyncio.sleep(0.01)
 
 
 async def _get_latest_attempt_for_job(settings: Settings, job_id: uuid.UUID) -> JobAttempt | None:

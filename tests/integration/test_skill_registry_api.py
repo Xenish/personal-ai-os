@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from personal_ai_os.api.app import create_app
@@ -28,6 +31,15 @@ from personal_ai_os.persistence.models.skills import (
 )
 from personal_ai_os.persistence.models.tools import ToolDefinition
 from personal_ai_os.settings import Settings
+
+
+@pytest.fixture(autouse=True)
+async def cleanup_test_skill_registry_rows(settings: Settings) -> AsyncIterator[None]:
+    await _delete_test_created_skill_rows(settings)
+    try:
+        yield
+    finally:
+        await _delete_test_created_skill_rows(settings)
 
 
 async def test_list_skills_requires_admin_token() -> None:
@@ -309,3 +321,54 @@ async def _persist_skill_fixture(
 
 def _client(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+
+
+async def _delete_test_created_skill_rows(settings: Settings) -> None:
+    db_factory = DatabaseSessionFactory(settings)
+    async with db_factory.session() as session:
+        definition_ids = list(await _get_test_created_skill_definition_ids(session))
+        if definition_ids:
+            version_ids = list(await _get_skill_version_ids(session, definition_ids))
+            if version_ids:
+                await session.execute(
+                    delete(SkillToolBinding).where(
+                        SkillToolBinding.skill_version_id.in_(version_ids)
+                    )
+                )
+                await session.execute(
+                    delete(SkillResource).where(SkillResource.skill_version_id.in_(version_ids))
+                )
+            await session.execute(
+                delete(SkillActiveVersion).where(
+                    SkillActiveVersion.skill_definition_id.in_(definition_ids)
+                )
+            )
+            await session.execute(
+                delete(SkillVersion).where(SkillVersion.skill_definition_id.in_(definition_ids))
+            )
+            await session.execute(
+                delete(SkillDefinition).where(SkillDefinition.id.in_(definition_ids))
+            )
+        await session.commit()
+    await db_factory.engine.dispose()
+
+
+async def _get_test_created_skill_definition_ids(session: AsyncSession) -> tuple[uuid.UUID, ...]:
+    result = await session.execute(
+        select(SkillDefinition.id)
+        .where(SkillDefinition.skill_id != "code_review_basic")
+        .order_by(SkillDefinition.skill_id.asc())
+    )
+    return tuple(result.scalars().all())
+
+
+async def _get_skill_version_ids(
+    session: AsyncSession,
+    definition_ids: list[uuid.UUID],
+) -> tuple[uuid.UUID, ...]:
+    result = await session.execute(
+        select(SkillVersion.id)
+        .where(SkillVersion.skill_definition_id.in_(definition_ids))
+        .order_by(SkillVersion.version.asc())
+    )
+    return tuple(result.scalars().all())

@@ -12,6 +12,7 @@ from personal_ai_os.worker_agent.supervisor.locks import (
 )
 from personal_ai_os.worker_agent.supervisor.models import (
     IpcCommand,
+    IpcHandlerResult,
     IpcRequest,
     IpcResponse,
     RestartAttempt,
@@ -37,6 +38,7 @@ __all__ = [
     "AsyncioProcessLauncher",
     "DefaultProcessSignaler",
     "IpcCommand",
+    "IpcHandlerResult",
     "IpcRequest",
     "IpcResponse",
     "ProcessHandle",

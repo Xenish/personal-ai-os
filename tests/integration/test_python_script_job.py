@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import subprocess
@@ -345,7 +346,7 @@ async def test_python_script_job_end_to_end_success(tmp_path: Path, settings: Se
                 http_client=http_client,
             ),
         )
-        processed = await runtime.run_once()
+        processed = await asyncio.wait_for(runtime.run_once(), timeout=30)
 
     assert processed is True
     job = await _get_job(settings, job_id)
@@ -411,7 +412,7 @@ async def test_python_script_job_non_zero_exit_is_terminal_failure(
                 http_client=http_client,
             ),
         )
-        processed = await runtime.run_once()
+        processed = await asyncio.wait_for(runtime.run_once(), timeout=30)
 
     assert processed is True
     job = await _get_job(settings, job_id)
@@ -473,7 +474,7 @@ async def test_python_script_job_timeout_is_terminal_failure(
                 http_client=http_client,
             ),
         )
-        processed = await runtime.run_once()
+        processed = await asyncio.wait_for(runtime.run_once(), timeout=30)
 
     assert processed is True
     job = await _get_job(settings, job_id)

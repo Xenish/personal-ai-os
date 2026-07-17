@@ -9,6 +9,7 @@ from personal_ai_os.worker_agent.profiles import (
     WorkerProfileError,
     WorkerProfileErrorCode,
     WorkerProfileManager,
+    WorkerRuntimeConfiguration,
 )
 
 
@@ -29,6 +30,19 @@ def build_parser() -> argparse.ArgumentParser:
     check_launch_parser = subparsers.add_parser("check-launch")
     check_launch_parser.add_argument("profile_id")
 
+    set_runtime_parser = subparsers.add_parser("set-runtime")
+    set_runtime_parser.add_argument("profile_id")
+    set_runtime_parser.add_argument("--sandbox-image-reference")
+    set_runtime_parser.add_argument("--sandbox-workspace-root")
+    set_runtime_parser.add_argument("--worker-heartbeat-interval-seconds", type=int)
+    set_runtime_parser.add_argument("--worker-claim-min-interval-seconds", type=float)
+    set_runtime_parser.add_argument("--worker-claim-max-interval-seconds", type=float)
+    set_runtime_parser.add_argument("--job-lease-seconds", type=int)
+    set_runtime_parser.add_argument("--job-lease-renew-interval-seconds", type=int)
+
+    clear_runtime_parser = subparsers.add_parser("clear-runtime")
+    clear_runtime_parser.add_argument("profile_id")
+
     delete_parser = subparsers.add_parser("delete")
     delete_parser.add_argument("profile_id")
     delete_parser.add_argument("--confirm", action="store_true")
@@ -48,12 +62,33 @@ def main() -> None:
         if args.command == "list":
             payload: object = [item.model_dump(mode="json") for item in manager.list_profiles()]
         elif args.command == "show":
-            payload = manager.get_profile_summary(args.profile_id).model_dump(mode="json")
+            payload = manager.get_profile(args.profile_id).model_dump(mode="json")
         elif args.command == "set-default":
             payload = manager.set_default_profile(args.profile_id).model_dump(mode="json")
         elif args.command == "check-launch":
             launch = manager.build_runtime_launch_configuration(args.profile_id)
             payload = launch.to_redacted_dict()
+        elif args.command == "set-runtime":
+            runtime_configuration = WorkerRuntimeConfiguration(
+                sandbox_image_reference=args.sandbox_image_reference,
+                sandbox_workspace_root=args.sandbox_workspace_root,
+                worker_heartbeat_interval_seconds=args.worker_heartbeat_interval_seconds,
+                worker_claim_min_interval_seconds=args.worker_claim_min_interval_seconds,
+                worker_claim_max_interval_seconds=args.worker_claim_max_interval_seconds,
+                job_lease_seconds=args.job_lease_seconds,
+                job_lease_renew_interval_seconds=args.job_lease_renew_interval_seconds,
+            )
+            if not runtime_configuration.model_dump(exclude_none=True):
+                raise WorkerProfileError(
+                    code=WorkerProfileErrorCode.CREDENTIAL_INVALID,
+                    message="set-runtime requires at least one runtime configuration field",
+                )
+            payload = manager.set_runtime_configuration(
+                args.profile_id,
+                runtime_configuration,
+            ).model_dump(mode="json")
+        elif args.command == "clear-runtime":
+            payload = manager.clear_runtime_configuration(args.profile_id).model_dump(mode="json")
         elif args.command == "delete":
             if not args.confirm:
                 raise WorkerProfileError(

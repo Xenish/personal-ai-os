@@ -88,6 +88,7 @@ class FakeProcess:
     def kill(self) -> None:
         self.killed = True
         self.sent_signals.append(9)
+        self.exit(-9)
 
     def exit(self, return_code: int) -> None:
         self.returncode = return_code
@@ -405,6 +406,69 @@ async def test_wait_until_running_returns_status(tmp_path: Path) -> None:
     assert status.state is SupervisorState.RUNNING
 
 
+async def test_run_does_not_exit_immediately_and_starts_child(tmp_path: Path) -> None:
+    process = FakeProcess()
+    launcher = FakeLauncher(process)
+    configuration = _build_configuration(tmp_path).model_copy(
+        update={
+            "socket_path": str(Path.cwd() / "paos-run-test.sock"),
+        }
+    )
+    socket_path = Path(configuration.socket_path)
+    if socket_path.exists():
+        socket_path.unlink()
+    supervisor = WorkerSupervisor(
+        profile_manager=FakeProfileManager(_build_launch(tmp_path)),
+        configuration=configuration,
+        process_launcher=launcher,
+        sleep=_fast_sleep,
+    )
+
+    run_task = asyncio.create_task(supervisor.run(profile_id="primary"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert not run_task.done()
+    assert socket_path.exists()
+    assert len(launcher.calls) == 1
+
+    await supervisor.shutdown_supervisor()
+    await asyncio.wait_for(run_task, timeout=1)
+    socket_path.unlink(missing_ok=True)
+
+
+async def test_run_survives_worker_exit_until_explicit_shutdown(tmp_path: Path) -> None:
+    process = FakeProcess()
+    launcher = FakeLauncher(process)
+    configuration = _build_configuration(tmp_path).model_copy(
+        update={
+            "socket_path": str(Path.cwd() / "paos-run-test-2.sock"),
+        }
+    )
+    socket_path = Path(configuration.socket_path)
+    if socket_path.exists():
+        socket_path.unlink()
+    supervisor = WorkerSupervisor(
+        profile_manager=FakeProfileManager(_build_launch(tmp_path)),
+        configuration=configuration,
+        process_launcher=launcher,
+        sleep=_fast_sleep,
+    )
+
+    run_task = asyncio.create_task(supervisor.run(profile_id="primary"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    process.exit(1)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+
+    assert not run_task.done()
+
+    await supervisor.shutdown_supervisor()
+    await asyncio.wait_for(run_task, timeout=1)
+    assert not socket_path.exists()
+
+
 async def test_ipc_server_handles_status_and_malformed_request(tmp_path: Path) -> None:
     async def handler(request: IpcRequest) -> IpcResponse:
         return IpcResponse(ok=True, result={"command": request.command.value})
@@ -436,6 +500,51 @@ async def test_ipc_server_handles_status_and_malformed_request(tmp_path: Path) -
     payload = json.loads(malformed.decode("utf-8"))
     assert response.result == {"command": "status"}
     assert payload["ok"] is False
+
+
+async def test_shutdown_ipc_returns_ack_before_cleanup(tmp_path: Path) -> None:
+    process = FakeProcess()
+    configuration = _build_configuration(tmp_path).model_copy(
+        update={"socket_path": str(Path.cwd() / "paos-shutdown-test.sock")}
+    )
+    socket_path = Path(configuration.socket_path)
+    lock_path = Path(configuration.lock_path)
+    socket_path.unlink(missing_ok=True)
+    supervisor = WorkerSupervisor(
+        profile_manager=FakeProfileManager(_build_launch(tmp_path)),
+        configuration=configuration,
+        process_launcher=FakeLauncher(process),
+        sleep=_fast_sleep,
+    )
+
+    run_task = asyncio.create_task(supervisor.run(profile_id="primary"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    client = UnixSocketSupervisorClient(socket_path=socket_path, response_limit_bytes=512)
+
+    response = await client.send(IpcRequest(schema_version=1, command=IpcCommand.SHUTDOWN))
+
+    assert response.ok is True
+    assert response.result is not None
+    await asyncio.wait_for(run_task, timeout=1)
+    assert process.sent_signals
+    assert not socket_path.exists()
+
+    manager = SupervisorLockManager()
+    second_lock = manager.acquire(lock_path)
+    second_lock.release()
+
+
+async def test_ipc_client_maps_missing_socket_to_typed_error(tmp_path: Path) -> None:
+    client = UnixSocketSupervisorClient(
+        socket_path=tmp_path / "missing.sock",
+        response_limit_bytes=512,
+    )
+
+    with pytest.raises(SupervisorError) as exc_info:
+        await client.send(IpcRequest(schema_version=1, command=IpcCommand.STATUS))
+
+    assert exc_info.value.code is SupervisorErrorCode.IPC_SOCKET_MISSING
 
 
 async def test_lock_manager_blocks_second_acquire(tmp_path: Path) -> None:

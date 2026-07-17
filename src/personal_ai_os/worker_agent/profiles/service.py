@@ -110,6 +110,10 @@ class WorkerProfileManager:
             legacy_detected=self.detect_legacy_env_configuration().detected,
         )
 
+    def get_profile(self, profile_id: WorkerProfileId) -> StoredWorkerProfile:
+        normalized_profile_id = self._normalize_profile_id(profile_id)
+        return self._build_stored_profile(normalized_profile_id)
+
     def get_default_profile(self) -> StoredWorkerProfile:
         metadata = self._load_metadata()
         default_profile_id = metadata.default_profile_id
@@ -127,6 +131,36 @@ class WorkerProfileManager:
         updated_metadata = _ProfileMetadata(
             default_profile_id=normalized_profile_id,
             runtime_configurations=metadata.runtime_configurations,
+        )
+        self._write_metadata(updated_metadata)
+        return self._build_stored_profile(normalized_profile_id, metadata=updated_metadata)
+
+    def set_runtime_configuration(
+        self,
+        profile_id: WorkerProfileId,
+        runtime_configuration: WorkerRuntimeConfiguration,
+    ) -> StoredWorkerProfile:
+        normalized_profile_id = self._normalize_profile_id(profile_id)
+        self._load_identity(normalized_profile_id)
+        metadata = self._load_metadata()
+        runtime_configurations = dict(metadata.runtime_configurations)
+        runtime_configurations[normalized_profile_id] = runtime_configuration
+        updated_metadata = _ProfileMetadata(
+            default_profile_id=metadata.default_profile_id,
+            runtime_configurations=runtime_configurations,
+        )
+        self._write_metadata(updated_metadata)
+        return self._build_stored_profile(normalized_profile_id, metadata=updated_metadata)
+
+    def clear_runtime_configuration(self, profile_id: WorkerProfileId) -> StoredWorkerProfile:
+        normalized_profile_id = self._normalize_profile_id(profile_id)
+        self._load_identity(normalized_profile_id)
+        metadata = self._load_metadata()
+        runtime_configurations = dict(metadata.runtime_configurations)
+        runtime_configurations.pop(normalized_profile_id, None)
+        updated_metadata = _ProfileMetadata(
+            default_profile_id=metadata.default_profile_id,
+            runtime_configurations=runtime_configurations,
         )
         self._write_metadata(updated_metadata)
         return self._build_stored_profile(normalized_profile_id, metadata=updated_metadata)

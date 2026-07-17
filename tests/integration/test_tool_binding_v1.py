@@ -1,9 +1,8 @@
-from __future__ import annotations
-
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
@@ -24,6 +23,15 @@ from personal_ai_os.persistence.models.workers import Worker, WorkerCredential, 
 from personal_ai_os.settings import Settings
 
 
+@pytest.fixture(autouse=True)
+async def restore_native_tool_state(settings: Settings) -> AsyncIterator[None]:
+    snapshot = await _snapshot_tool_registry_state(settings, tool_ids=("echo", "python_script"))
+    try:
+        yield
+    finally:
+        await _restore_tool_registry_state(settings, snapshot)
+
+
 async def test_echo_job_create_requires_enabled_tool(settings: Settings) -> None:
     await _clear_job_tables(settings)
     await _set_tool_enabled(settings, tool_id="echo", enabled=False)
@@ -42,7 +50,6 @@ async def test_echo_job_create_requires_enabled_tool(settings: Settings) -> None
         "message": "echo tool is disabled",
     }
     assert await _count_jobs(settings) == 0
-    await _set_tool_enabled(settings, tool_id="echo", enabled=True)
 
 
 async def test_echo_job_create_rejects_mismatched_binding(settings: Settings) -> None:
@@ -105,7 +112,6 @@ async def test_echo_jobs_already_queued_are_unchanged_after_disable(settings: Se
     assert claim.status_code == 200
     assert claim.json()["job_type"] == "echo"
     assert worker_id
-    await _set_tool_enabled(settings, tool_id="echo", enabled=True)
 
 
 async def test_python_script_draft_create_requires_enabled_tool(settings: Settings) -> None:
@@ -126,7 +132,6 @@ async def test_python_script_draft_create_requires_enabled_tool(settings: Settin
         "message": "python_script tool is disabled",
     }
     assert await _count_jobs(settings) == 0
-    await _set_tool_enabled(settings, tool_id="python_script", enabled=True)
 
 
 async def test_python_script_enqueue_rechecks_tool_enabled(settings: Settings) -> None:
@@ -172,7 +177,6 @@ async def test_python_script_enqueue_rechecks_tool_enabled(settings: Settings) -
     assert job is not None
     assert job.state is JobState.CREATED
     assert job.payload == {}
-    await _set_tool_enabled(settings, tool_id="python_script", enabled=True)
 
 
 async def test_python_script_enqueue_rejects_mismatched_binding(settings: Settings) -> None:
@@ -324,7 +328,6 @@ async def test_python_script_queued_job_is_unaffected_after_disable(settings: Se
     assert disable.status_code == 200
     assert claim.status_code == 200
     assert claim.json()["job_type"] == "python_script"
-    await _set_tool_enabled(settings, tool_id="python_script", enabled=True)
 
 
 async def test_python_script_enqueue_keeps_payload_contract(settings: Settings) -> None:
@@ -406,6 +409,107 @@ async def _set_tool_enabled(settings: Settings, *, tool_id: str, enabled: bool) 
         )
         await session.commit()
     await db_factory.engine.dispose()
+
+
+async def _snapshot_tool_registry_state(
+    settings: Settings,
+    *,
+    tool_ids: tuple[str, ...],
+) -> dict[str, object]:
+    db_factory = DatabaseSessionFactory(settings.database_url)
+    async with db_factory.session() as session:
+        definitions = (
+            (
+                await session.execute(
+                    select(ToolDefinition)
+                    .where(ToolDefinition.tool_id.in_(tool_ids))
+                    .order_by(ToolDefinition.tool_id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        definition_by_id = {definition.id: definition for definition in definitions}
+        definition_ids = list(definition_by_id.keys())
+        versions = (
+            (
+                await session.execute(
+                    select(ToolVersion)
+                    .where(ToolVersion.tool_definition_id.in_(definition_ids))
+                    .order_by(ToolVersion.tool_definition_id.asc(), ToolVersion.version.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        version_ids = [version.id for version in versions]
+        bindings = (
+            (
+                await session.execute(
+                    select(ToolExecutionBinding)
+                    .where(ToolExecutionBinding.tool_version_id.in_(version_ids))
+                    .order_by(ToolExecutionBinding.tool_version_id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        active_rows = (
+            (
+                await session.execute(
+                    select(ToolActiveVersion)
+                    .where(ToolActiveVersion.tool_definition_id.in_(definition_ids))
+                    .order_by(ToolActiveVersion.tool_definition_id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    await db_factory.engine.dispose()
+    return {
+        "definitions": {
+            definition.tool_id: str(definition.id)
+            for definition in definitions
+            if definition.tool_id in tool_ids
+        },
+        "versions": [_row_to_snapshot(version) for version in versions],
+        "bindings": [_row_to_snapshot(binding) for binding in bindings],
+        "active_rows": [_row_to_snapshot(active_row) for active_row in active_rows],
+    }
+
+
+async def _restore_tool_registry_state(
+    settings: Settings,
+    snapshot: dict[str, object],
+) -> None:
+    definition_ids = [uuid.UUID(value) for value in dict(snapshot["definitions"]).values()]
+    db_factory = DatabaseSessionFactory(settings.database_url)
+    async with db_factory.session() as session:
+        await session.execute(
+            delete(ToolActiveVersion).where(
+                ToolActiveVersion.tool_definition_id.in_(definition_ids)
+            )
+        )
+        await session.execute(
+            delete(ToolVersion).where(ToolVersion.tool_definition_id.in_(definition_ids))
+        )
+        await session.flush()
+        for version in list(snapshot["versions"]):
+            session.add(ToolVersion(**version))
+        await session.flush()
+        for binding in list(snapshot["bindings"]):
+            session.add(ToolExecutionBinding(**binding))
+        await session.flush()
+        for active_row in list(snapshot["active_rows"]):
+            session.add(ToolActiveVersion(**active_row))
+        await session.commit()
+    await db_factory.engine.dispose()
+
+
+def _row_to_snapshot(row: object) -> dict[str, object]:
+    table = row.__table__
+    return {column.name: getattr(row, column.name) for column in table.columns}
 
 
 async def _count_jobs(settings: Settings) -> int:

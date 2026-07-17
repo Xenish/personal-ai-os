@@ -14,6 +14,7 @@ from personal_ai_os.worker_agent.launch_agent.models import (
     LaunchAgentStatus,
     LaunchAgentValidationResult,
     LaunchctlCommandResult,
+    LaunchctlResultCategory,
     LaunchctlServiceState,
 )
 from personal_ai_os.worker_agent.launch_agent.service import WorkerAgentLaunchAgentManager
@@ -29,6 +30,7 @@ __all__ = [
     "LaunchAgentValidationResult",
     "LaunchctlAdapter",
     "LaunchctlCommandResult",
+    "LaunchctlResultCategory",
     "LaunchctlServiceState",
     "SubprocessLaunchctlAdapter",
     "WorkerAgentLaunchAgentManager",

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import plistlib
 import stat
 import sys
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -22,6 +24,7 @@ from personal_ai_os.worker_agent.launch_agent.models import (
     LaunchAgentRuntimeState,
     LaunchAgentStatus,
     LaunchAgentValidationResult,
+    LaunchctlResultCategory,
     LaunchctlServiceState,
 )
 from personal_ai_os.worker_agent.profiles import WorkerProfileError, WorkerProfileManager
@@ -30,6 +33,7 @@ from personal_ai_os.worker_agent.supervisor import (
     IpcCommand,
     IpcRequest,
     IpcResponse,
+    SupervisorError,
     UnixSocketSupervisorClient,
 )
 
@@ -54,6 +58,11 @@ class WorkerAgentLaunchAgentManager:
         working_directory: Path | None = None,
         interpreter_path: Path | None = None,
         ipc_client_factory: Callable[[Path], SupervisorIpcClientProtocol] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        monotonic: Callable[[], float] | None = None,
+        state_poll_interval_seconds: float = 0.1,
+        start_timeout_seconds: float = 5.0,
+        stop_timeout_seconds: float = 5.0,
     ) -> None:
         self._profile_manager = profile_manager
         self._launchctl = launchctl_adapter or SubprocessLaunchctlAdapter()
@@ -66,13 +75,23 @@ class WorkerAgentLaunchAgentManager:
         self._working_directory = (
             working_directory or Path(__file__).resolve().parents[4]
         ).expanduser()
-        self._interpreter_path = (interpreter_path or Path(sys.executable)).expanduser()
+        resolved_interpreter_path = (
+            interpreter_path
+            if interpreter_path is not None
+            else _preferred_interpreter_path(Path(sys.executable))
+        )
+        self._interpreter_path = resolved_interpreter_path.expanduser()
         self._ipc_client_factory = ipc_client_factory or (
             lambda path: UnixSocketSupervisorClient(
                 socket_path=path,
                 response_limit_bytes=65536,
             )
         )
+        self._sleep = sleep or time.sleep
+        self._monotonic = monotonic or time.monotonic
+        self._state_poll_interval_seconds = state_poll_interval_seconds
+        self._start_timeout_seconds = start_timeout_seconds
+        self._stop_timeout_seconds = stop_timeout_seconds
 
     def generate_configuration(
         self,
@@ -92,6 +111,10 @@ class WorkerAgentLaunchAgentManager:
         lock_path = runtime_directory / "worker-supervisor.lock"
         stdout_log_path = runtime_directory / "logs/worker-agent-supervisor.stdout.log"
         stderr_log_path = runtime_directory / "logs/worker-agent-supervisor.stderr.log"
+        environment_variables = self._build_launch_agent_environment(
+            interpreter=interpreter,
+            working_directory=working_directory,
+        )
         program_arguments = [
             str(interpreter),
             "-m",
@@ -113,6 +136,8 @@ class WorkerAgentLaunchAgentManager:
             socket_path=str(socket_path),
             lock_path=str(lock_path),
             program_arguments=program_arguments,
+            environment_variables=environment_variables,
+            graceful_shutdown_timeout_seconds=15,
             launch_at_login=launch_at_login,
             keep_alive_successful_exit=False,
             throttle_interval_seconds=10,
@@ -182,13 +207,8 @@ class WorkerAgentLaunchAgentManager:
 
     def load(self, *, profile_id: str | None = None) -> LaunchAgentOperationResult:
         configuration = self._require_installed_configuration(profile_id=profile_id)
-        domain = self._launchctl_domain()
-        result = self._launchctl.bootstrap(domain=domain, plist_path=configuration.plist_path)
-        if not result.ok and "already loaded" not in result.stderr.lower():
-            raise LaunchAgentError(
-                code=LaunchAgentErrorCode.LAUNCH_AGENT_LOAD_FAILED,
-                message="launchctl bootstrap failed",
-            )
+        self._bootstrap_launch_agent(configuration)
+        self._wait_until_launchd_loaded(configuration)
         return LaunchAgentOperationResult(
             ok=True,
             detail="LaunchAgent loaded.",
@@ -197,13 +217,9 @@ class WorkerAgentLaunchAgentManager:
 
     def unload(self, *, profile_id: str | None = None) -> LaunchAgentOperationResult:
         configuration = self._require_installed_configuration(profile_id=profile_id)
-        domain = self._launchctl_domain()
-        result = self._launchctl.bootout(domain=domain, plist_path=configuration.plist_path)
-        if not result.ok and "no such process" not in result.stderr.lower():
-            raise LaunchAgentError(
-                code=LaunchAgentErrorCode.LAUNCH_AGENT_UNLOAD_FAILED,
-                message="launchctl bootout failed",
-            )
+        self._bootout_launch_agent(configuration)
+        self._wait_until_launchd_unloaded(configuration)
+        self._wait_until_ipc_gone(configuration)
         return LaunchAgentOperationResult(
             ok=True,
             detail="LaunchAgent unloaded.",
@@ -213,19 +229,43 @@ class WorkerAgentLaunchAgentManager:
     def start(self, *, profile_id: str | None = None) -> LaunchAgentOperationResult:
         configuration = self._require_installed_configuration(profile_id=profile_id)
         status = self.get_status()
-        if not status.loaded:
-            self.load(profile_id=configuration.profile_id)
-        domain = self._launchctl_domain()
-        result = self._launchctl.kickstart(domain=domain, label=configuration.label)
-        if not result.ok:
-            raise LaunchAgentError(
-                code=LaunchAgentErrorCode.LAUNCH_AGENT_START_FAILED,
-                message="launchctl kickstart failed",
+        if status.runtime_state is LaunchAgentRuntimeState.RUNNING:
+            return LaunchAgentOperationResult(
+                ok=True,
+                detail="LaunchAgent already running.",
+                status=status,
             )
+        if status.runtime_state is LaunchAgentRuntimeState.NOT_INSTALLED:
+            raise LaunchAgentError(
+                code=LaunchAgentErrorCode.LAUNCH_AGENT_NOT_INSTALLED,
+                message="LaunchAgent is not installed",
+            )
+        if not status.loaded:
+            self._bootstrap_launch_agent(configuration)
+            self._wait_until_launchd_loaded(configuration)
+        loaded_state = self._launchctl.print_service(
+            domain=self._launchctl_domain(),
+            label=configuration.label,
+        )
+        if loaded_state.pid is None:
+            kickstart_result = self._launchctl.kickstart(
+                domain=self._launchctl_domain(),
+                label=configuration.label,
+            )
+            if not kickstart_result.ok:
+                loaded_state = self._launchctl.print_service(
+                    domain=self._launchctl_domain(),
+                    label=configuration.label,
+                )
+                if loaded_state.pid is None:
+                    self._recover_launch_agent(configuration)
+        elif status.runtime_state is LaunchAgentRuntimeState.DEGRADED:
+            self._recover_launch_agent(configuration)
+        running_status = self._wait_until_supervisor_running(configuration)
         return LaunchAgentOperationResult(
             ok=True,
             detail="LaunchAgent started.",
-            status=self.get_status(),
+            status=running_status,
         )
 
     def stop(self, *, profile_id: str | None = None) -> LaunchAgentOperationResult:
@@ -235,13 +275,10 @@ class WorkerAgentLaunchAgentManager:
             self._send_ipc(configuration.socket_path, IpcCommand.SHUTDOWN)
         except LaunchAgentError as exc:
             ipc_error = exc
-        domain = self._launchctl_domain()
-        result = self._launchctl.bootout(domain=domain, plist_path=configuration.plist_path)
-        if not result.ok and "no such process" not in result.stderr.lower():
-            raise LaunchAgentError(
-                code=LaunchAgentErrorCode.LAUNCH_AGENT_STOP_FAILED,
-                message="launchctl bootout failed after IPC coordination",
-            )
+        self._wait_until_ipc_gone(configuration, raise_on_timeout=False)
+        self._bootout_launch_agent(configuration)
+        self._wait_until_launchd_unloaded(configuration)
+        self._wait_until_ipc_gone(configuration)
         detail = (
             "LaunchAgent stopped."
             if ipc_error is None
@@ -298,6 +335,11 @@ class WorkerAgentLaunchAgentManager:
                 socket_path=socket_path,
                 lock_path=lock_path,
                 program_arguments=[str(item) for item in parsed["ProgramArguments"]],
+                environment_variables={
+                    str(key): str(value)
+                    for key, value in parsed.get("EnvironmentVariables", {}).items()
+                },
+                graceful_shutdown_timeout_seconds=15,
                 launch_at_login=bool(parsed.get("RunAtLoad", False)),
                 keep_alive_successful_exit=bool(
                     parsed.get("KeepAlive", {}).get("SuccessfulExit", False)
@@ -370,11 +412,155 @@ class WorkerAgentLaunchAgentManager:
         client = self._ipc_client_factory(Path(socket_path))
         try:
             return _run_async(client.send(IpcRequest(schema_version=1, command=command)))
+        except SupervisorError as exc:
+            raise LaunchAgentError(
+                code=LaunchAgentErrorCode.SUPERVISOR_IPC_UNAVAILABLE,
+                message=f"supervisor IPC is unavailable ({exc.code.value.lower()})",
+            ) from exc
         except Exception as exc:
             raise LaunchAgentError(
                 code=LaunchAgentErrorCode.SUPERVISOR_IPC_UNAVAILABLE,
                 message="supervisor IPC is unavailable",
             ) from exc
+
+    def _bootstrap_launch_agent(self, configuration: LaunchAgentConfiguration) -> None:
+        result = self._launchctl.bootstrap(
+            domain=self._launchctl_domain(),
+            plist_path=configuration.plist_path,
+        )
+        if result.ok or result.category is LaunchctlResultCategory.ALREADY_LOADED:
+            return
+        raise LaunchAgentError(
+            code=LaunchAgentErrorCode.LAUNCH_AGENT_LOAD_FAILED,
+            message="launchctl bootstrap failed",
+        )
+
+    def _bootout_launch_agent(self, configuration: LaunchAgentConfiguration) -> None:
+        result = self._launchctl.bootout(
+            domain=self._launchctl_domain(),
+            plist_path=configuration.plist_path,
+        )
+        if result.ok or result.category in {
+            LaunchctlResultCategory.NOT_LOADED,
+            LaunchctlResultCategory.SERVICE_NOT_FOUND,
+        }:
+            return
+        raise LaunchAgentError(
+            code=LaunchAgentErrorCode.LAUNCH_AGENT_UNLOAD_FAILED,
+            message="launchctl bootout failed after IPC coordination",
+        )
+
+    def _recover_launch_agent(self, configuration: LaunchAgentConfiguration) -> None:
+        self._bootout_launch_agent(configuration)
+        self._wait_until_launchd_unloaded(configuration)
+        self._wait_until_ipc_gone(configuration)
+        self._bootstrap_launch_agent(configuration)
+        self._wait_until_launchd_loaded(configuration)
+        result = self._launchctl.kickstart(
+            domain=self._launchctl_domain(),
+            label=configuration.label,
+        )
+        if not result.ok:
+            raise LaunchAgentError(
+                code=LaunchAgentErrorCode.LAUNCH_AGENT_START_FAILED,
+                message="launchctl kickstart failed",
+            )
+
+    def _wait_until_launchd_loaded(self, configuration: LaunchAgentConfiguration) -> None:
+        self._wait_for(
+            predicate=lambda: (
+                self._launchctl.print_service(
+                    domain=self._launchctl_domain(),
+                    label=configuration.label,
+                ).loaded
+            ),
+            timeout_seconds=self._start_timeout_seconds,
+            error_code=LaunchAgentErrorCode.LAUNCH_AGENT_TIMEOUT,
+            message="LaunchAgent did not reach loaded state in time",
+        )
+
+    def _wait_until_launchd_unloaded(self, configuration: LaunchAgentConfiguration) -> None:
+        self._wait_for(
+            predicate=lambda: (
+                not self._launchctl.print_service(
+                    domain=self._launchctl_domain(),
+                    label=configuration.label,
+                ).loaded
+            ),
+            timeout_seconds=self._effective_stop_timeout(configuration),
+            error_code=LaunchAgentErrorCode.LAUNCH_AGENT_TIMEOUT,
+            message="LaunchAgent did not unload in time",
+        )
+
+    def _wait_until_supervisor_running(
+        self,
+        configuration: LaunchAgentConfiguration,
+    ) -> LaunchAgentStatus:
+        result: LaunchAgentStatus | None = None
+
+        def _predicate() -> bool:
+            nonlocal result
+            status = self.get_status()
+            result = status
+            return status.runtime_state is LaunchAgentRuntimeState.RUNNING
+
+        self._wait_for(
+            predicate=_predicate,
+            timeout_seconds=self._start_timeout_seconds,
+            error_code=LaunchAgentErrorCode.LAUNCH_AGENT_TIMEOUT,
+            message="LaunchAgent did not become ready in time",
+        )
+        return cast(LaunchAgentStatus, result)
+
+    def _wait_until_ipc_gone(
+        self,
+        configuration: LaunchAgentConfiguration,
+        *,
+        raise_on_timeout: bool = True,
+    ) -> None:
+        socket_path = Path(configuration.socket_path)
+
+        def _predicate() -> bool:
+            if not socket_path.exists():
+                return True
+            try:
+                self._send_ipc(configuration.socket_path, IpcCommand.STATUS)
+            except LaunchAgentError:
+                return not socket_path.exists()
+            return False
+
+        try:
+            self._wait_for(
+                predicate=_predicate,
+                timeout_seconds=self._effective_stop_timeout(configuration),
+                error_code=LaunchAgentErrorCode.LAUNCH_AGENT_TIMEOUT,
+                message="supervisor IPC did not disappear in time",
+            )
+        except LaunchAgentError:
+            if raise_on_timeout:
+                raise
+
+    def _effective_stop_timeout(self, configuration: LaunchAgentConfiguration) -> float:
+        return max(
+            self._stop_timeout_seconds,
+            float(configuration.graceful_shutdown_timeout_seconds + 5),
+        )
+
+    def _wait_for(
+        self,
+        *,
+        predicate: Callable[[], bool],
+        timeout_seconds: float,
+        error_code: LaunchAgentErrorCode,
+        message: str,
+    ) -> None:
+        deadline = self._monotonic() + timeout_seconds
+        while True:
+            if predicate():
+                return
+            if self._monotonic() >= deadline:
+                raise LaunchAgentError(code=error_code, message=message)
+            self._sleep(self._state_poll_interval_seconds)
 
     def _read_existing_configuration_if_present(
         self,
@@ -408,6 +594,7 @@ class WorkerAgentLaunchAgentManager:
         return {
             "Label": configuration.label,
             "ProgramArguments": configuration.program_arguments,
+            "EnvironmentVariables": configuration.environment_variables,
             "WorkingDirectory": configuration.working_directory,
             "RunAtLoad": configuration.launch_at_login,
             "KeepAlive": {"SuccessfulExit": configuration.keep_alive_successful_exit},
@@ -460,18 +647,41 @@ class WorkerAgentLaunchAgentManager:
         return []
 
     def _validate_interpreter_path(self, interpreter_path: Path) -> Path:
-        resolved = interpreter_path.resolve(strict=True)
-        if not resolved.is_file():
+        candidate = interpreter_path.expanduser()
+        if not candidate.exists():
             raise LaunchAgentError(
                 code=LaunchAgentErrorCode.INTERPRETER_NOT_FOUND,
                 message="Python interpreter was not found",
             )
-        if not resolved.stat().st_mode & stat.S_IXUSR:
+        if not candidate.is_file():
+            raise LaunchAgentError(
+                code=LaunchAgentErrorCode.INTERPRETER_NOT_FOUND,
+                message="Python interpreter was not found",
+            )
+        if not candidate.stat().st_mode & stat.S_IXUSR:
             raise LaunchAgentError(
                 code=LaunchAgentErrorCode.INTERPRETER_NOT_EXECUTABLE,
                 message="Python interpreter is not executable",
             )
-        return resolved
+        return candidate.absolute()
+
+    def _build_launch_agent_environment(
+        self,
+        *,
+        interpreter: Path,
+        working_directory: Path,
+    ) -> dict[str, str]:
+        parent_path = os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        environment = {
+            "PYTHONPATH": str((working_directory / "src").resolve(strict=False)),
+        }
+        virtual_env = _virtual_env_path_for_interpreter(interpreter)
+        if virtual_env is not None:
+            environment["VIRTUAL_ENV"] = str(virtual_env)
+            environment["PATH"] = f"{virtual_env / 'bin'}:{parent_path}"
+        else:
+            environment["PATH"] = parent_path
+        return environment
 
     def _validate_working_directory(self, working_directory: Path) -> Path:
         try:
@@ -521,6 +731,27 @@ def _default_platform_system() -> str:
     import platform
 
     return platform.system()
+
+
+def _preferred_interpreter_path(interpreter_path: Path) -> Path:
+    virtual_env = os.environ.get("VIRTUAL_ENV")
+    if virtual_env:
+        virtual_env_path = Path(virtual_env).expanduser().resolve(strict=False)
+        for executable_name in ("python3", "python"):
+            candidate = virtual_env_path / "bin" / executable_name
+            if candidate.exists():
+                return candidate
+    return interpreter_path
+
+
+def _virtual_env_path_for_interpreter(interpreter: Path) -> Path | None:
+    bin_directory = interpreter.parent
+    if bin_directory.name != "bin":
+        return None
+    virtual_env = bin_directory.parent
+    if (virtual_env / "pyvenv.cfg").exists():
+        return virtual_env
+    return None
 
 
 def _default_uid_provider() -> int:

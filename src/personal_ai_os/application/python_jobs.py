@@ -14,6 +14,7 @@ PYTHON_SCRIPT_REQUIRED_CAPABILITIES = ["docker", "python_script_v1"]
 PYTHON_SCRIPT_REQUIRED_TRUST_LEVEL = "standard"
 PYTHON_SCRIPT_NORMALIZED_LOGICAL_PATH = "main.py"
 PYTHON_SCRIPT_CONTAINER_PATH = "/job/input/main.py"
+PYTHON_SCRIPT_INTERPRETER_PATH = "/usr/local/bin/python3"
 
 PythonScriptTerminationReason = Literal[
     "completed",

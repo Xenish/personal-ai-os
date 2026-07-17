@@ -25,6 +25,7 @@ from personal_ai_os.worker_agent.supervisor.locks import (
 )
 from personal_ai_os.worker_agent.supervisor.models import (
     IpcCommand,
+    IpcHandlerResult,
     IpcRequest,
     IpcResponse,
     RuntimeState,
@@ -91,6 +92,9 @@ class WorkerSupervisor:
         self._ipc_server: UnixSocketSupervisorServer | None = None
         self._lock_handle: SupervisorLockHandle | None = None
         self._shutdown_requested = False
+        self._shutdown_event = asyncio.Event()
+        self._shutdown_complete_event = asyncio.Event()
+        self._shutdown_complete_event.set()
 
     async def run(self, *, profile_id: str | None = None) -> None:
         async with self._lock:
@@ -111,7 +115,9 @@ class WorkerSupervisor:
             await self._ipc_server.start()
             self._record_event("supervisor_start_requested", "Supervisor event loop started.")
         try:
-            await self.wait_until_stopped()
+            if profile_id is not None:
+                await self.start(profile_id=profile_id)
+            await self._shutdown_event.wait()
         finally:
             await self.shutdown_supervisor()
 
@@ -202,24 +208,42 @@ class WorkerSupervisor:
 
     async def shutdown_supervisor(self) -> SupervisorCommandResult:
         async with self._lock:
-            if self._shutdown_requested:
-                return self._result("Supervisor already shut down.", ok=True)
-            self._shutdown_requested = True
-            child = self._child
+            already_requested = self._shutdown_requested
+            if already_requested:
+                shutdown_complete_event = self._shutdown_complete_event
+                child = None
+                restart_task = None
+                ipc_server = None
+                lock_handle = None
+            else:
+                self._shutdown_requested = True
+                self._shutdown_event.set()
+                self._shutdown_complete_event.clear()
+                shutdown_complete_event = self._shutdown_complete_event
+                child = self._child
+                restart_task = self._restart_task
+                ipc_server = self._ipc_server
+                lock_handle = self._lock_handle
+                self._restart_task = None
+                self._ipc_server = None
+                self._lock_handle = None
+        if already_requested:
+            await shutdown_complete_event.wait()
+            return self._result("Supervisor already shut down.", ok=True)
         if child is not None:
             child.intentional_stop = True
             await self._terminate_child(child, allow_force_kill=True)
-        if self._restart_task is not None:
-            self._restart_task.cancel()
-        if self._ipc_server is not None:
-            await self._ipc_server.close()
-            self._ipc_server = None
-        if self._lock_handle is not None:
-            self._lock_handle.release()
-            self._lock_handle = None
+        if restart_task is not None:
+            restart_task.cancel()
+        if ipc_server is not None:
+            await ipc_server.close()
+        Path(self._configuration.socket_path).unlink(missing_ok=True)
+        if lock_handle is not None:
+            lock_handle.release()
         async with self._lock:
             self._state.state = SupervisorState.STOPPED
             await self._notify_state_change()
+        self._shutdown_complete_event.set()
         self._record_event("supervisor_shutdown", "Supervisor shutdown completed.")
         return self._result("Supervisor shut down.", ok=True)
 
@@ -411,7 +435,7 @@ class WorkerSupervisor:
                 message="supervisor state wait timed out",
             ) from exc
 
-    async def _handle_ipc_request(self, request: IpcRequest) -> IpcResponse:
+    async def _handle_ipc_request(self, request: IpcRequest) -> IpcHandlerResult | IpcResponse:
         try:
             if request.schema_version != self._configuration.ipc_schema_version:
                 raise SupervisorError(
@@ -431,7 +455,13 @@ class WorkerSupervisor:
             elif request.command is IpcCommand.ENABLE_RESTARTS:
                 result = (await self.enable_restarts()).model_dump(mode="json")
             else:
-                result = (await self.shutdown_supervisor()).model_dump(mode="json")
+                result = {
+                    "detail": "Supervisor shutdown requested.",
+                }
+                return IpcHandlerResult(
+                    response=IpcResponse(ok=True, result=result),
+                    after_response=self.shutdown_supervisor,
+                )
             return IpcResponse(ok=True, result=result)
         except SupervisorError as exc:
             return IpcResponse(ok=False, error=exc.to_public_model().model_dump(mode="json"))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import tempfile
 import uuid
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from personal_ai_os.application.python_jobs import (
     PYTHON_SCRIPT_CONTAINER_PATH,
     PYTHON_SCRIPT_EXECUTION_PROFILE,
+    PYTHON_SCRIPT_INTERPRETER_PATH,
     PYTHON_SCRIPT_REQUIRED_CAPABILITIES,
     PYTHON_SCRIPT_SCHEMA_VERSION,
     PythonScriptExecutionResult,
@@ -23,6 +25,8 @@ from personal_ai_os.worker.sandbox import (
     SandboxExecutionResult,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class PythonScriptJobHandler:
     def __init__(
@@ -35,8 +39,12 @@ class PythonScriptJobHandler:
         self._settings = settings
         self._api_client = api_client
         self._sandbox_executor = sandbox_executor
-        self._prepared = False
         self._available = False
+        self._last_prepare_status = "not_prepared"
+
+    @property
+    def last_prepare_status(self) -> str:
+        return self._last_prepare_status
 
     @property
     def effective_capabilities(self) -> list[str]:
@@ -45,11 +53,18 @@ class PythonScriptJobHandler:
         return list(PYTHON_SCRIPT_REQUIRED_CAPABILITIES)
 
     async def prepare(self) -> bool:
-        if self._prepared:
-            return self._available
-        self._prepared = True
+        if self._available:
+            return True
         preflight = await self._sandbox_executor.preflight()
         self._available = preflight.ok
+        self._last_prepare_status = (
+            "ready" if preflight.ok else (preflight.failure_reason or "preflight_failed")
+        )
+        if not preflight.ok:
+            logger.warning(
+                "python_script handler preflight unavailable",
+                extra={"prepare_status": self._last_prepare_status},
+            )
         return self._available
 
     async def execute(
@@ -110,7 +125,11 @@ class PythonScriptJobHandler:
                 SandboxExecutionRequest(
                     execution_id=uuid.uuid4(),
                     image_reference=self._settings.sandbox_image_reference,
-                    command=(PYTHON_SCRIPT_CONTAINER_PATH, *payload.arguments),
+                    command=(
+                        PYTHON_SCRIPT_INTERPRETER_PATH,
+                        PYTHON_SCRIPT_CONTAINER_PATH,
+                        *payload.arguments,
+                    ),
                     input_directory=sandbox_input_root,
                     output_directory=sandbox_output_root,
                     timeout_seconds=self._settings.sandbox_timeout_seconds,

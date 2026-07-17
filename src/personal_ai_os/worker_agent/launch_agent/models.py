@@ -16,6 +16,18 @@ class LaunchAgentRuntimeState(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class LaunchctlResultCategory(StrEnum):
+    SUCCESS = "success"
+    ALREADY_LOADED = "already_loaded"
+    NOT_LOADED = "not_loaded"
+    SERVICE_NOT_FOUND = "service_not_found"
+    SERVICE_DISABLED = "service_disabled"
+    IO_ERROR = "io_error"
+    PERMISSION_ERROR = "permission_error"
+    TIMEOUT = "timeout"
+    GENERIC_FAILURE = "generic_failure"
+
+
 class LaunchAgentConfiguration(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -29,6 +41,8 @@ class LaunchAgentConfiguration(BaseModel):
     socket_path: str
     lock_path: str
     program_arguments: list[str]
+    environment_variables: dict[str, str] = Field(default_factory=dict)
+    graceful_shutdown_timeout_seconds: int = Field(default=15, ge=0)
     launch_at_login: bool
     keep_alive_successful_exit: bool
     throttle_interval_seconds: int = Field(ge=0)
@@ -57,6 +71,9 @@ class LaunchctlCommandResult(BaseModel):
 
     ok: bool
     command: list[str]
+    operation: str = ""
+    target: str = ""
+    category: LaunchctlResultCategory = LaunchctlResultCategory.SUCCESS
     exit_code: int | None = None
     stdout: str = ""
     stderr: str = ""

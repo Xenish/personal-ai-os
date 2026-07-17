@@ -75,13 +75,30 @@ async def _main() -> None:
         "enable-restarts": IpcCommand.ENABLE_RESTARTS,
         "shutdown": IpcCommand.SHUTDOWN,
     }
-    response = await client.send(
-        IpcRequest(
-            schema_version=configuration.ipc_schema_version,
-            command=command_map[args.command],
-            profile_id=getattr(args, "profile", None),
+    try:
+        response = await client.send(
+            IpcRequest(
+                schema_version=configuration.ipc_schema_version,
+                command=command_map[args.command],
+                profile_id=getattr(args, "profile", None),
+            )
         )
-    )
+    except SupervisorError as exc:
+        if args.command == "status" and exc.code in {
+            "IPC_SOCKET_MISSING",
+            "IPC_CONNECTION_REFUSED",
+            "IPC_CONNECTION_RESET",
+            "IPC_TIMEOUT",
+            "IPC_UNAVAILABLE",
+        }:
+            payload = {
+                "ok": False,
+                "result": {"state": "stopped"},
+                "error": {"code": exc.code, "message": exc.message},
+            }
+            print(json.dumps(payload, indent=2 if args.pretty else None))
+            return
+        raise
     print(json.dumps(response.model_dump(mode="json"), indent=2 if args.pretty else None))
 
 

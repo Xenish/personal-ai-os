@@ -14,6 +14,7 @@ from personal_ai_os.application.errors import InvalidRequestError
 from personal_ai_os.application.python_jobs import (
     PYTHON_SCRIPT_CONTAINER_PATH,
     PYTHON_SCRIPT_EXECUTION_PROFILE,
+    PYTHON_SCRIPT_INTERPRETER_PATH,
 )
 from personal_ai_os.application.services.jobs import _validate_python_script_arguments
 from personal_ai_os.settings import Settings
@@ -142,6 +143,7 @@ def test_structured_result_serialization_omits_paths() -> None:
 class _CapturingSandboxExecutor:
     captured_request: Any | None = None
     captured_script_body: bytes | None = None
+    captured_script_mode: int | None = None
 
     async def preflight(self) -> Any:
         return type("Preflight", (), {"ok": True})()
@@ -156,6 +158,7 @@ class _CapturingSandboxExecutor:
         script_path = request.input_directory / "main.py"
         assert script_path.exists()
         self.captured_script_body = script_path.read_bytes()
+        self.captured_script_mode = script_path.stat().st_mode
         return SandboxExecutionResult(
             exit_code=0,
             termination_reason="completed",
@@ -167,6 +170,29 @@ class _CapturingSandboxExecutor:
             timed_out=False,
             output_files=(),
         )
+
+
+@dataclass
+class _FlakyPreflightSandboxExecutor:
+    results: list[bool]
+    calls: int = 0
+
+    async def preflight(self) -> Any:
+        index = min(self.calls, len(self.results) - 1)
+        ok = self.results[index]
+        self.calls += 1
+        return type(
+            "Preflight",
+            (),
+            {
+                "ok": ok,
+                "failure_reason": None if ok else "docker_unavailable",
+            },
+        )()
+
+    async def execute(self, request: Any, cancellation_event: asyncio.Event | None = None) -> Any:
+        del request, cancellation_event
+        raise AssertionError("execute should not be called in prepare tests")
 
 
 @dataclass
@@ -201,7 +227,7 @@ class _FakeApiClient:
         raise AssertionError(f"unexpected output upload: {kwargs}")
 
 
-async def test_python_script_handler_passes_script_path_once_without_interpreter(
+async def test_python_script_handler_executes_script_via_explicit_interpreter(
     settings: Settings,
 ) -> None:
     script_body = b"print('hello')\n"
@@ -250,14 +276,85 @@ async def test_python_script_handler_passes_script_path_once_without_interpreter
 
     assert sandbox_executor.captured_request is not None
     command = sandbox_executor.captured_request.command
-    assert command[0] not in {"python", "python3"}
+    assert command[0] == PYTHON_SCRIPT_INTERPRETER_PATH
+    assert command[1] == PYTHON_SCRIPT_CONTAINER_PATH
+    assert command.count(PYTHON_SCRIPT_INTERPRETER_PATH) == 1
     assert command.count(PYTHON_SCRIPT_CONTAINER_PATH) == 1
     assert command == (
+        PYTHON_SCRIPT_INTERPRETER_PATH,
         PYTHON_SCRIPT_CONTAINER_PATH,
         "--alpha",
         "beta",
         "--gamma=delta",
     )
+
+
+async def test_python_script_handler_keeps_normalized_host_script_non_executable(
+    settings: Settings,
+) -> None:
+    script_body = b"print('hello')\n"
+    script_artifact_id = uuid.uuid4()
+    attempt_id = uuid.uuid4()
+    api_client = _FakeApiClient(
+        script_body=script_body,
+        listed_artifacts=[
+            RemoteArtifact(
+                artifact_id=script_artifact_id,
+                job_id=uuid.uuid4(),
+                attempt_id=attempt_id,
+                role="input",
+                logical_path="script.py",
+                content_type="text/x-python",
+                size_bytes=len(script_body),
+                sha256=hashlib.sha256(script_body).hexdigest(),
+                created_at=datetime.now(UTC),
+            )
+        ],
+    )
+    sandbox_executor = _CapturingSandboxExecutor()
+    handler = PythonScriptJobHandler(
+        settings=settings,
+        api_client=cast(Any, api_client),
+        sandbox_executor=cast(Any, sandbox_executor),
+    )
+
+    await handler.execute(
+        ClaimedJob(
+            job_id=uuid.uuid4(),
+            attempt_id=attempt_id,
+            job_type="python_script",
+            payload={
+                "schema_version": 1,
+                "script_artifact_id": str(script_artifact_id),
+                "arguments": [],
+            },
+            lease_token="lease-token",
+            lease_expires_at=datetime.now(UTC),
+            attempt_number=1,
+        ),
+        "worker-123",
+        asyncio.Event(),
+    )
+
+    assert sandbox_executor.captured_request is not None
+    assert sandbox_executor.captured_script_mode is not None
+    assert sandbox_executor.captured_script_mode & 0o111 == 0
+
+
+async def test_python_script_handler_retries_prepare_until_available(settings: Settings) -> None:
+    handler = PythonScriptJobHandler(
+        settings=settings,
+        api_client=cast(Any, _FakeApiClient(script_body=b"", listed_artifacts=[])),
+        sandbox_executor=cast(Any, _FlakyPreflightSandboxExecutor(results=[False, True])),
+    )
+
+    first = await handler.prepare()
+    second = await handler.prepare()
+
+    assert first is False
+    assert second is True
+    assert handler.last_prepare_status == "ready"
+    assert handler.effective_capabilities == ["docker", "python_script_v1"]
 
 
 async def test_python_script_handler_mounts_script_at_same_path_passed_to_container(

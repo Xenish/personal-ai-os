@@ -13,6 +13,7 @@ from personal_ai_os.worker_agent.launch_agent.errors import (
 )
 from personal_ai_os.worker_agent.launch_agent.models import (
     LaunchctlCommandResult,
+    LaunchctlResultCategory,
     LaunchctlServiceState,
 )
 
@@ -36,16 +37,32 @@ class SubprocessLaunchctlAdapter:
         self._timeout_seconds = timeout_seconds
 
     def bootstrap(self, *, domain: str, plist_path: str) -> LaunchctlCommandResult:
-        return self._run(["launchctl", "bootstrap", domain, plist_path])
+        return self._run(
+            ["launchctl", "bootstrap", domain, plist_path],
+            operation="bootstrap",
+            target=plist_path,
+        )
 
     def bootout(self, *, domain: str, plist_path: str) -> LaunchctlCommandResult:
-        return self._run(["launchctl", "bootout", domain, plist_path])
+        return self._run(
+            ["launchctl", "bootout", domain, plist_path],
+            operation="bootout",
+            target=plist_path,
+        )
 
     def kickstart(self, *, domain: str, label: str) -> LaunchctlCommandResult:
-        return self._run(["launchctl", "kickstart", "-k", f"{domain}/{label}"])
+        return self._run(
+            ["launchctl", "kickstart", "-k", f"{domain}/{label}"],
+            operation="kickstart",
+            target=f"{domain}/{label}",
+        )
 
     def print_service(self, *, domain: str, label: str) -> LaunchctlServiceState:
-        result = self._run(["launchctl", "print", f"{domain}/{label}"])
+        result = self._run(
+            ["launchctl", "print", f"{domain}/{label}"],
+            operation="print",
+            target=f"{domain}/{label}",
+        )
         if not result.ok:
             return LaunchctlServiceState(loaded=False)
         pid_match = _PID_PATTERN.search(result.stdout)
@@ -58,7 +75,13 @@ class SubprocessLaunchctlAdapter:
             raw_state=None if state_match is None else state_match.group(1).lower(),
         )
 
-    def _run(self, argv: Sequence[str]) -> LaunchctlCommandResult:
+    def _run(
+        self,
+        argv: Sequence[str],
+        *,
+        operation: str,
+        target: str,
+    ) -> LaunchctlCommandResult:
         try:
             completed = subprocess.run(
                 list(argv),
@@ -78,16 +101,28 @@ class SubprocessLaunchctlAdapter:
             return LaunchctlCommandResult(
                 ok=False,
                 command=list(argv),
+                operation=operation,
+                target=target,
+                category=LaunchctlResultCategory.TIMEOUT,
                 stdout=_redact_output(exc.stdout),
                 stderr=_redact_output(exc.stderr),
                 timed_out=True,
             )
+        stdout = _redact_output(completed.stdout)
+        stderr = _redact_output(completed.stderr)
         return LaunchctlCommandResult(
             ok=completed.returncode == 0,
             command=list(argv),
+            operation=operation,
+            target=target,
+            category=_classify_launchctl_result(
+                exit_code=completed.returncode,
+                stdout=stdout,
+                stderr=stderr,
+            ),
             exit_code=completed.returncode,
-            stdout=_redact_output(completed.stdout),
-            stderr=_redact_output(completed.stderr),
+            stdout=stdout,
+            stderr=stderr,
             timed_out=False,
         )
 
@@ -98,3 +133,29 @@ def _redact_output(value: bytes | str | None) -> str:
     if isinstance(value, bytes):
         value = value.decode("utf-8", errors="replace")
     return redact_string(value, home_directory=Path.home())
+
+
+def _classify_launchctl_result(
+    *,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+) -> LaunchctlResultCategory:
+    if exit_code == 0:
+        return LaunchctlResultCategory.SUCCESS
+    normalized = f"{stdout}\n{stderr}".lower()
+    if "already loaded" in normalized:
+        return LaunchctlResultCategory.ALREADY_LOADED
+    if "could not find service" in normalized or "service not found" in normalized:
+        return LaunchctlResultCategory.SERVICE_NOT_FOUND
+    if "no such process" in normalized or "not loaded" in normalized:
+        return LaunchctlResultCategory.NOT_LOADED
+    if "disabled" in normalized:
+        return LaunchctlResultCategory.SERVICE_DISABLED
+    if "i/o error" in normalized or "input/output error" in normalized:
+        return LaunchctlResultCategory.IO_ERROR
+    if "permission denied" in normalized or "operation not permitted" in normalized:
+        return LaunchctlResultCategory.PERMISSION_ERROR
+    if "domain" in normalized and "error" in normalized:
+        return LaunchctlResultCategory.PERMISSION_ERROR
+    return LaunchctlResultCategory.GENERIC_FAILURE
