@@ -84,6 +84,90 @@ class ToolActivateVersionRequest(BaseModel):
     version: str = Field(min_length=1, max_length=50)
 
 
+class SkillAllowedToolResponse(BaseModel):
+    tool_id: str
+    required: bool
+
+
+class SkillResourceResponse(BaseModel):
+    logical_path: str
+    resource_kind: str
+    content_type: str
+    size_bytes: int
+    sha256: str
+    required: bool
+    executable_indicator: bool
+    description: str | None = None
+
+
+class SkillSummaryResponse(BaseModel):
+    skill_id: str
+    name: str
+    description: str
+    skill_kind: str
+    active_version: str
+    enabled: bool
+    imported_source_format: str
+    deprecation_state: str
+    allowed_tool_count: int
+    resource_count: int
+    created_at: datetime
+
+
+class SkillListResponse(CursorPageResponse):
+    items: list[SkillSummaryResponse]
+
+
+class SkillDetailResponse(SkillSummaryResponse):
+    instructions_text: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    required_capabilities: list[str]
+    permission_scopes: dict[str, Any]
+    model_hints: dict[str, Any]
+    examples: list[dict[str, Any]]
+    evaluation_criteria: list[dict[str, Any]]
+    compatibility_metadata: dict[str, Any]
+    worker_environment_requirements: dict[str, Any]
+    provenance: dict[str, Any]
+    immutable_package_hash: str
+    format_version: str
+    allowed_tools: list[SkillAllowedToolResponse]
+    resources: list[SkillResourceResponse]
+
+
+class SkillVersionResponse(BaseModel):
+    skill_id: str
+    name: str
+    description: str
+    version: str
+    is_active: bool
+    enabled: bool
+    format_version: str
+    skill_kind: str
+    instructions_text: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    required_capabilities: list[str]
+    permission_scopes: dict[str, Any]
+    model_hints: dict[str, Any]
+    examples: list[dict[str, Any]]
+    evaluation_criteria: list[dict[str, Any]]
+    compatibility_metadata: dict[str, Any]
+    worker_environment_requirements: dict[str, Any]
+    provenance: dict[str, Any]
+    imported_source_format: str
+    deprecation_state: str
+    immutable_package_hash: str
+    allowed_tools: list[SkillAllowedToolResponse]
+    resources: list[SkillResourceResponse]
+    created_at: datetime
+
+
+class SkillVersionListResponse(BaseModel):
+    items: list[SkillVersionResponse]
+
+
 class WorkerStateSummary(BaseModel):
     pending_approval: int = 0
     online: int = 0

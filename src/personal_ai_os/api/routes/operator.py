@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from personal_ai_os.api.dependencies import (
     get_artifact_service,
     get_operator_service,
+    get_skill_registry_service,
     get_tool_registry_service,
     require_admin_token,
 )
@@ -25,6 +26,11 @@ from personal_ai_os.api.schemas.operator import (
     JobSummaryResponse,
     OperatorSummaryResponse,
     RecentFailureResponse,
+    SkillDetailResponse,
+    SkillListResponse,
+    SkillSummaryResponse,
+    SkillVersionListResponse,
+    SkillVersionResponse,
     ToolActivateVersionRequest,
     ToolDetailResponse,
     ToolListResponse,
@@ -39,6 +45,7 @@ from personal_ai_os.api.schemas.operator import (
 from personal_ai_os.application.errors import ConflictError, InvalidRequestError, NotFoundError
 from personal_ai_os.application.services.artifacts import ArtifactService
 from personal_ai_os.application.services.operator import OperatorService
+from personal_ai_os.application.services.skill_registry import SkillRegistryService
 from personal_ai_os.application.services.tool_registry import ToolRegistryService
 from personal_ai_os.domain.jobs.types import JobState
 from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
@@ -114,6 +121,48 @@ async def list_tool_versions(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return ToolVersionListResponse(
         items=[ToolVersionResponse.model_validate(item) for item in items]
+    )
+
+
+@router.get("/skills", response_model=SkillListResponse)
+async def list_skills(
+    service: Annotated[SkillRegistryService, Depends(get_skill_registry_service)],
+    cursor: str | None = None,
+    limit: int | None = None,
+) -> SkillListResponse:
+    try:
+        result = await service.list_skills(cursor=cursor, limit=limit)
+    except InvalidRequestError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return SkillListResponse(
+        items=[SkillSummaryResponse.model_validate(item) for item in result.items],
+        next_cursor=result.next_cursor,
+    )
+
+
+@router.get("/skills/{skill_id}", response_model=SkillDetailResponse)
+async def get_skill(
+    skill_id: str,
+    service: Annotated[SkillRegistryService, Depends(get_skill_registry_service)],
+) -> SkillDetailResponse:
+    try:
+        item = await service.get_skill(skill_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return SkillDetailResponse.model_validate(item)
+
+
+@router.get("/skills/{skill_id}/versions", response_model=SkillVersionListResponse)
+async def list_skill_versions(
+    skill_id: str,
+    service: Annotated[SkillRegistryService, Depends(get_skill_registry_service)],
+) -> SkillVersionListResponse:
+    try:
+        items = await service.list_skill_versions(skill_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return SkillVersionListResponse(
+        items=[SkillVersionResponse.model_validate(item) for item in items]
     )
 
 

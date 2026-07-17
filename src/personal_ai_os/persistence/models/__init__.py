@@ -1,5 +1,12 @@
 from personal_ai_os.persistence.models.audit import AuditEvent
 from personal_ai_os.persistence.models.jobs import Approval, Job, JobArtifact, JobAttempt, JobLog
+from personal_ai_os.persistence.models.skills import (
+    SkillActiveVersion,
+    SkillDefinition,
+    SkillResource,
+    SkillToolBinding,
+    SkillVersion,
+)
 from personal_ai_os.persistence.models.tools import (
     ToolActiveVersion,
     ToolDefinition,
@@ -20,6 +27,11 @@ __all__ = [
     "JobArtifact",
     "JobAttempt",
     "JobLog",
+    "SkillActiveVersion",
+    "SkillDefinition",
+    "SkillResource",
+    "SkillToolBinding",
+    "SkillVersion",
     "ToolActiveVersion",
     "ToolDefinition",
     "ToolExecutionBinding",

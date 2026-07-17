@@ -12,7 +12,7 @@ from sqlalchemy.engine import URL, make_url
 
 from personal_ai_os.settings import Settings
 
-EXPECTED_HEAD = "0008_tool_registry_v1a"
+EXPECTED_HEAD = "0009_skill_registry_v1a"
 EXPECTED_TABLES = {
     "alembic_version",
     "approvals",
@@ -21,6 +21,11 @@ EXPECTED_TABLES = {
     "job_attempts",
     "job_logs",
     "jobs",
+    "skill_active_versions",
+    "skill_definitions",
+    "skill_resources",
+    "skill_tool_bindings",
+    "skill_versions",
     "tool_active_versions",
     "tool_definitions",
     "tool_execution_bindings",
@@ -111,8 +116,8 @@ def test_single_step_round_trip_is_reversible(
 
     _run_alembic(alembic_url, "upgrade", "head")
     _run_alembic(alembic_url, "downgrade", "-1")
-    assert _run_alembic(alembic_url, "current") == "0007_operator_control_api_v1"
-    _assert_tool_registry_schema_absent(database_dsn)
+    assert _run_alembic(alembic_url, "current") == "0008_tool_registry_v1a"
+    _assert_skill_registry_schema_absent(database_dsn)
     _run_alembic(alembic_url, "upgrade", "head")
     _assert_schema_at_head(database_dsn)
 
@@ -243,6 +248,15 @@ def _assert_schema_at_head(database_dsn: str) -> None:
             )
             assert len(hashes) == 2
             assert all(len(row["immutable_manifest_hash"]) == 64 for row in hashes)
+
+            skill_ids = await conn.fetch("SELECT skill_id FROM skill_definitions ORDER BY skill_id")
+            assert [row["skill_id"] for row in skill_ids] == ["code_review_basic"]
+
+            skill_hashes = await conn.fetch(
+                "SELECT immutable_package_hash FROM skill_versions ORDER BY immutable_package_hash"
+            )
+            assert len(skill_hashes) == 1
+            assert all(len(row["immutable_package_hash"]) == 64 for row in skill_hashes)
         finally:
             await conn.close()
 
@@ -408,6 +422,49 @@ def _assert_tool_registry_schema_absent(database_dsn: str) -> None:
                 """
             )
             assert tool_enums == []
+        finally:
+            await conn.close()
+
+    asyncio.run(inner())
+
+
+def _assert_skill_registry_schema_absent(database_dsn: str) -> None:
+    import asyncio
+
+    async def inner() -> None:
+        conn = await asyncpg.connect(database_dsn)
+        try:
+            skill_tables = await conn.fetch(
+                """
+                SELECT tablename
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                  AND tablename IN (
+                    'skill_definitions',
+                    'skill_versions',
+                    'skill_active_versions',
+                    'skill_tool_bindings',
+                    'skill_resources'
+                  )
+                """
+            )
+            assert skill_tables == []
+
+            skill_enums = await conn.fetch(
+                """
+                SELECT typname
+                FROM pg_type t
+                JOIN pg_namespace n ON n.oid = t.typnamespace
+                WHERE n.nspname = 'public'
+                  AND typname IN (
+                    'skill_kind',
+                    'imported_source_format',
+                    'skill_deprecation_state',
+                    'skill_resource_kind'
+                  )
+                """
+            )
+            assert skill_enums == []
         finally:
             await conn.close()
 

@@ -20,6 +20,11 @@ async def test_core_tables_exist(settings: Settings) -> None:
         "job_attempts",
         "job_logs",
         "jobs",
+        "skill_active_versions",
+        "skill_definitions",
+        "skill_resources",
+        "skill_tool_bindings",
+        "skill_versions",
         "tool_active_versions",
         "tool_definitions",
         "tool_execution_bindings",
@@ -46,6 +51,11 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
                 "tool_versions",
                 "tool_execution_bindings",
                 "tool_active_versions",
+                "skill_definitions",
+                "skill_versions",
+                "skill_active_versions",
+                "skill_tool_bindings",
+                "skill_resources",
             ],
         )
     finally:
@@ -145,6 +155,59 @@ async def test_workers_jobs_and_attempts_have_expected_columns(settings: Setting
         "enabled",
         "updated_at",
     }.issubset(columns_by_table["tool_active_versions"])
+    assert {
+        "id",
+        "skill_id",
+        "name",
+        "description",
+        "created_at",
+    }.issubset(columns_by_table["skill_definitions"])
+    assert {
+        "id",
+        "skill_definition_id",
+        "version",
+        "format_version",
+        "skill_kind",
+        "instructions_text",
+        "input_schema_json",
+        "output_schema_json",
+        "required_capabilities_json",
+        "permission_scopes_json",
+        "model_hints_json",
+        "examples_json",
+        "evaluation_criteria_json",
+        "compatibility_metadata_json",
+        "provenance_json",
+        "imported_source_format",
+        "immutable_package_hash",
+        "deprecation_state",
+        "created_at",
+    }.issubset(columns_by_table["skill_versions"])
+    assert {
+        "skill_definition_id",
+        "active_skill_version_id",
+        "enabled",
+        "updated_at",
+    }.issubset(columns_by_table["skill_active_versions"])
+    assert {
+        "id",
+        "skill_version_id",
+        "tool_definition_id",
+        "required",
+    }.issubset(columns_by_table["skill_tool_bindings"])
+    assert {
+        "id",
+        "skill_version_id",
+        "logical_path",
+        "resource_kind",
+        "content_type",
+        "size_bytes",
+        "sha256",
+        "required",
+        "executable_indicator",
+        "description",
+        "storage_reference",
+    }.issubset(columns_by_table["skill_resources"])
 
 
 async def test_job_attempts_reference_jobs_separately(settings: Settings) -> None:
