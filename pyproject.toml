@@ -35,6 +35,7 @@ packages = [
     "apps/worker_agent_diagnostics",
     "apps/worker_agent_pairing",
     "apps/worker_agent_profiles",
+    "apps/worker_agent_supervisor",
 ]
 
 [tool.uv]
