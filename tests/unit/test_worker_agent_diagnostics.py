@@ -79,12 +79,136 @@ def test_macos_arm64_is_normalized() -> None:
 
     assert snapshot.operating_system == "macos"
     assert snapshot.architecture == "arm64"
+    assert _check(snapshot, "architecture").metadata["translation_mode"] == "native"
 
 
 def test_x86_64_is_normalized() -> None:
     snapshot = _collect_with_platform(machine="amd64")
 
     assert snapshot.architecture == "x86_64"
+
+
+def test_native_apple_silicon_process_is_non_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("sysctl", "-n", "hw.optional.arm64"): _command_result(exit_code=0, stdout="1"),
+            ("sysctl", "-n", "sysctl.proc_translated"): _command_result(exit_code=0, stdout="0"),
+        },
+        platform_facts=PlatformFacts(
+            system="Darwin",
+            release="24.0.0",
+            version="Darwin Kernel Version RELEASE_ARM64_T8142",
+            machine="arm64",
+            processor="arm",
+            logical_cpu_count=10,
+            python_version="3.12.4",
+            python_executable="/Users/tester/.venv/bin/python",
+        ),
+    )
+
+    architecture_check = _check(snapshot, "architecture")
+    assert architecture_check.status == "installed"
+    assert architecture_check.severity == "info"
+    assert "architecture" not in snapshot.blocking_check_ids
+
+
+def test_apple_silicon_host_with_rosetta_process_is_warning_not_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("sysctl", "-n", "hw.optional.arm64"): _command_result(exit_code=0, stdout="1"),
+            ("sysctl", "-n", "sysctl.proc_translated"): _command_result(exit_code=0, stdout="1"),
+        },
+        platform_facts=PlatformFacts(
+            system="Darwin",
+            release="24.0.0",
+            version="Darwin Kernel Version RELEASE_ARM64_T8142",
+            machine="x86_64",
+            processor="i386",
+            logical_cpu_count=10,
+            python_version="3.12.4",
+            python_executable="/Users/tester/.venv/bin/python",
+        ),
+    )
+
+    architecture_check = _check(snapshot, "architecture")
+    assert snapshot.architecture == "arm64"
+    assert architecture_check.status == "installed"
+    assert architecture_check.severity == "warning"
+    assert architecture_check.metadata["host_architecture"] == "arm64"
+    assert architecture_check.metadata["process_architecture"] == "x86_64"
+    assert architecture_check.metadata["translation_mode"] == "rosetta"
+    assert "arch:arm64" in snapshot.detected_capabilities
+    assert "arch:x86_64" not in snapshot.detected_capabilities
+    assert "architecture" not in snapshot.blocking_check_ids
+
+
+def test_actual_intel_host_remains_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("sysctl", "-n", "hw.optional.arm64"): _command_result(exit_code=0, stdout="0"),
+            ("sysctl", "-n", "sysctl.proc_translated"): _command_result(exit_code=0, stdout="0"),
+        },
+        platform_facts=PlatformFacts(
+            system="Darwin",
+            release="23.0.0",
+            version="Darwin Kernel Version",
+            machine="x86_64",
+            processor="i386",
+            logical_cpu_count=8,
+            python_version="3.12.4",
+            python_executable="/Users/tester/.venv/bin/python",
+        ),
+    )
+
+    architecture_check = _check(snapshot, "architecture")
+    assert architecture_check.status == "incompatible"
+    assert architecture_check.severity == "blocking"
+    assert "architecture" in snapshot.blocking_check_ids
+
+
+def test_unknown_architecture_is_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("sysctl", "-n", "hw.optional.arm64"): _command_result(exit_code=1, stderr="failed"),
+            ("sysctl", "-n", "sysctl.proc_translated"): _command_result(
+                exit_code=1,
+                stderr="failed",
+            ),
+        },
+        platform_facts=PlatformFacts(
+            system="Darwin",
+            release="23.0.0",
+            version="Darwin Kernel Version",
+            machine="unknown",
+            processor="unknown",
+            logical_cpu_count=8,
+            python_version="3.12.4",
+            python_executable="/Users/tester/.venv/bin/python",
+        ),
+    )
+
+    architecture_check = _check(snapshot, "architecture")
+    assert architecture_check.status == "unavailable"
+    assert architecture_check.severity == "blocking"
+
+
+def test_sysctl_missing_uses_kernel_arm64_signal() -> None:
+    snapshot = _collect_with_runner_results(
+        {},
+        platform_facts=PlatformFacts(
+            system="Darwin",
+            release="24.0.0",
+            version="Darwin Kernel Version RELEASE_ARM64_T8142",
+            machine="x86_64",
+            processor="i386",
+            logical_cpu_count=10,
+            python_version="3.12.4",
+            python_executable="/Users/tester/.venv/bin/python",
+        ),
+    )
+
+    architecture_check = _check(snapshot, "architecture")
+    assert architecture_check.metadata["host_architecture"] == "arm64"
 
 
 def test_unsupported_operating_system_is_reported() -> None:
@@ -362,6 +486,42 @@ def test_subprocess_timeout_is_reported() -> None:
     assert _check(snapshot, "docker_cli").status == "unavailable"
 
 
+def test_metal_timeout_remains_non_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("system_profiler", "SPDisplaysDataType", "-json"): _command_result(timed_out=True),
+        }
+    )
+
+    check = _check(snapshot, "metal")
+    assert check.severity == "warning"
+    assert "metal" not in snapshot.blocking_check_ids
+
+
+def test_tailscale_timeout_remains_non_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("tailscale", "status", "--json"): _command_result(timed_out=True),
+        }
+    )
+
+    check = _check(snapshot, "tailscale")
+    assert check.severity == "warning"
+    assert "tailscale" not in snapshot.blocking_check_ids
+
+
+def test_optional_ffmpeg_timeout_remains_non_blocking() -> None:
+    snapshot = _collect_with_runner_results(
+        {
+            ("ffmpeg", "-version"): _command_result(timed_out=True),
+        }
+    )
+
+    check = _check(snapshot, "optional_tool:ffmpeg")
+    assert check.severity == "warning"
+    assert "optional_tool:ffmpeg" not in snapshot.blocking_check_ids
+
+
 def test_bounded_subprocess_output() -> None:
     def fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         del args, kwargs
@@ -563,11 +723,13 @@ def _collect_with_runner_results(
     *,
     config: DiagnosticsConfig | None = None,
     network_result: HealthCheckResult | None = None,
+    platform_facts: PlatformFacts | None = None,
 ) -> Any:
     return _collect_with_overrides(
         command_runner=FakeCommandRunner(results=results),
         config=config,
         network_result=network_result,
+        platform_facts=platform_facts,
     )
 
 

@@ -19,12 +19,14 @@ from personal_ai_os.worker_agent.diagnostics.models import (
     DiagnosticStatus,
 )
 from personal_ai_os.worker_agent.diagnostics.probes import (
+    ArchitectureFacts,
     CommandExecutionResult,
     CommandRunner,
     HttpHealthClient,
     NetworkClient,
     PlatformFacts,
     SystemCommandRunner,
+    detect_architecture_facts,
     get_disk_usage,
     get_home_directory,
     get_platform_facts,
@@ -37,6 +39,10 @@ DETECTOR_VERSION = "worker-agent-diagnostics-v1a"
 CLI_EXIT_OK = 0
 CLI_EXIT_BLOCKING_CHECKS = 1
 CLI_EXIT_INTERNAL_FAILURE = 2
+_ARCHITECTURE_PROBE_TIMEOUT_SECONDS = 1.0
+_METAL_PROBE_TIMEOUT_SECONDS = 5.0
+_TAILSCALE_PROBE_TIMEOUT_SECONDS = 3.0
+_OPTIONAL_TOOL_PROBE_TIMEOUT_SECONDS = 2.0
 
 _DIGEST_PINNED_IMAGE_PATTERN = re.compile(r"^[^:@]+(?:/[^:@]+)*(?::[^@]+)?@sha256:[0-9a-f]{64}$")
 _LOCAL_IMAGE_ID_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -81,13 +87,19 @@ def collect_diagnostics_snapshot(
 ) -> DiagnosticSnapshot:
     deps = dependencies or default_dependencies()
     platform_facts = deps.platform_facts_provider()
+    architecture_facts = detect_architecture_facts(
+        platform_facts=platform_facts,
+        command_runner=deps.command_runner,
+        command_timeout_seconds=_ARCHITECTURE_PROBE_TIMEOUT_SECONDS,
+        maximum_output_bytes=config.maximum_output_bytes,
+    )
     checked_at = deps.clock()
     home_directory = deps.home_directory_provider()
 
     diagnostics = [
         _build_operating_system_check(platform_facts, checked_at=checked_at),
-        _build_architecture_check(platform_facts, checked_at=checked_at),
-        _build_cpu_check(platform_facts, checked_at=checked_at),
+        _build_architecture_check(architecture_facts, checked_at=checked_at),
+        _build_cpu_check(platform_facts, architecture_facts, checked_at=checked_at),
         _build_memory_check(platform_facts, deps.memory_bytes_provider(), checked_at=checked_at),
         _build_disk_check(
             config=config,
@@ -144,7 +156,7 @@ def collect_diagnostics_snapshot(
         generated_at=checked_at,
         worker_agent_version=_resolve_worker_agent_version(),
         operating_system=_normalize_operating_system(platform_facts.system),
-        architecture=_normalize_architecture(platform_facts.machine),
+        architecture=architecture_facts.host_architecture,
         diagnostics=diagnostics,
         detected_capabilities=detected_capabilities,
         blocking_check_ids=blocking_check_ids,
@@ -197,14 +209,50 @@ def _build_operating_system_check(
 
 
 def _build_architecture_check(
-    platform_facts: PlatformFacts,
+    architecture_facts: ArchitectureFacts,
     *,
     checked_at: datetime,
 ) -> DiagnosticCheckResult:
-    architecture = _normalize_architecture(platform_facts.machine)
-    supported = architecture == _SUPPORTED_ARCHITECTURE
-    status = DiagnosticStatus.INSTALLED if supported else DiagnosticStatus.INCOMPATIBLE
-    severity = DiagnosticSeverity.INFO if supported else DiagnosticSeverity.BLOCKING
+    host_architecture = architecture_facts.host_architecture
+    process_architecture = architecture_facts.process_architecture
+    translation_mode = architecture_facts.translation_mode
+    supported_host = host_architecture == _SUPPORTED_ARCHITECTURE
+    translated_or_mismatched_process = supported_host and process_architecture != host_architecture
+    rosetta_process = translated_or_mismatched_process and translation_mode == "rosetta"
+    if supported_host:
+        status = DiagnosticStatus.INSTALLED
+        severity = (
+            DiagnosticSeverity.WARNING
+            if translated_or_mismatched_process
+            else DiagnosticSeverity.INFO
+        )
+        remediation_code = (
+            "native_arm64_runtime_recommended" if translated_or_mismatched_process else None
+        )
+        remediation_hint = (
+            "Use a native arm64 Worker Agent runtime instead of translated x86_64 Python."
+            if translated_or_mismatched_process
+            else None
+        )
+        short_summary = (
+            "Apple Silicon host detected; current process is running under Rosetta."
+            if rosetta_process
+            else "Apple Silicon host detected; current process is not native arm64."
+            if translated_or_mismatched_process
+            else "arm64 host detected and supported."
+        )
+    elif host_architecture == "x86_64":
+        status = DiagnosticStatus.INCOMPATIBLE
+        severity = DiagnosticSeverity.BLOCKING
+        remediation_code = "unsupported_architecture"
+        remediation_hint = "Use Apple Silicon for the initial Worker Agent target."
+        short_summary = "x86_64 host detected; Apple Silicon is the initial target."
+    else:
+        status = DiagnosticStatus.UNAVAILABLE
+        severity = DiagnosticSeverity.BLOCKING
+        remediation_code = "unknown_architecture"
+        remediation_hint = "Re-run diagnostics on the target machine."
+        short_summary = "Host architecture could not be determined."
     return _check(
         check_id="architecture",
         category="system",
@@ -213,22 +261,22 @@ def _build_architecture_check(
         severity=severity,
         required=True,
         checked_at=checked_at,
-        observed_value=architecture,
+        observed_value=host_architecture,
         expected_value=_SUPPORTED_ARCHITECTURE,
-        remediation_code=None if supported else "unsupported_architecture",
-        remediation_hint=(
-            None if supported else "Use Apple Silicon for the initial Worker Agent target."
-        ),
-        short_summary=(
-            f"{architecture} detected and supported."
-            if supported
-            else f"{architecture} detected; Apple Silicon is the initial target."
-        ),
+        remediation_code=remediation_code,
+        remediation_hint=remediation_hint,
+        short_summary=short_summary,
+        metadata={
+            "host_architecture": host_architecture,
+            "process_architecture": process_architecture,
+            "translation_mode": translation_mode,
+        },
     )
 
 
 def _build_cpu_check(
     platform_facts: PlatformFacts,
+    architecture_facts: ArchitectureFacts,
     *,
     checked_at: datetime,
 ) -> DiagnosticCheckResult:
@@ -242,7 +290,9 @@ def _build_cpu_check(
         checked_at=checked_at,
         observed_value={
             "logical_cpu_count": platform_facts.logical_cpu_count,
-            "architecture": _normalize_architecture(platform_facts.machine),
+            "host_architecture": architecture_facts.host_architecture,
+            "process_architecture": architecture_facts.process_architecture,
+            "translation_mode": architecture_facts.translation_mode,
             "processor": platform_facts.processor or None,
         },
         expected_value=None,
@@ -630,7 +680,7 @@ def _build_tailscale_check(
     del config
     result = deps.command_runner.run(
         ["tailscale", "status", "--json"],
-        timeout_seconds=2.0,
+        timeout_seconds=_TAILSCALE_PROBE_TIMEOUT_SECONDS,
         maximum_output_bytes=4096,
     )
     if result.error_message == "command not found":
@@ -854,7 +904,7 @@ def _build_metal_check(
         )
     result = deps.command_runner.run(
         ["system_profiler", "SPDisplaysDataType", "-json"],
-        timeout_seconds=2.0,
+        timeout_seconds=_METAL_PROBE_TIMEOUT_SECONDS,
         maximum_output_bytes=4096,
     )
     if result.error_message == "command not found":
@@ -921,7 +971,10 @@ def _build_optional_tool_checks(
         required = tool_name in set(config.required_optional_tools)
         result = deps.command_runner.run(
             list(_OPTIONAL_TOOL_COMMANDS[tool_name]),
-            timeout_seconds=config.command_timeout_seconds,
+            timeout_seconds=min(
+                config.command_timeout_seconds,
+                _OPTIONAL_TOOL_PROBE_TIMEOUT_SECONDS,
+            ),
             maximum_output_bytes=config.maximum_output_bytes,
         )
         if result.error_message == "command not found":
@@ -999,7 +1052,8 @@ def _assign_capability_ids(
     for item in diagnostics:
         capability_ids = list(item.capability_ids)
         if item.check_id == "architecture" and item.status is DiagnosticStatus.INSTALLED:
-            capability_ids.append(f"arch:{str(item.observed_value)}")
+            host_architecture = str(item.metadata.get("host_architecture", item.observed_value))
+            capability_ids.append(f"arch:{host_architecture}")
         if item.check_id == "docker_daemon" and docker_ready:
             capability_ids.append("docker")
         if item.check_id == "sandbox_image" and docker_ready and sandbox_ready:

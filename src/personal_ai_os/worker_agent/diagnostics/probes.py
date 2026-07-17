@@ -14,6 +14,13 @@ import httpx
 
 
 @dataclass(frozen=True)
+class ArchitectureFacts:
+    host_architecture: str
+    process_architecture: str
+    translation_mode: str
+
+
+@dataclass(frozen=True)
 class PlatformFacts:
     system: str
     release: str
@@ -216,6 +223,43 @@ def get_home_directory() -> Path:
     return Path.home()
 
 
+def detect_architecture_facts(
+    *,
+    platform_facts: PlatformFacts,
+    command_runner: CommandRunner,
+    command_timeout_seconds: float,
+    maximum_output_bytes: int,
+) -> ArchitectureFacts:
+    process_architecture = _normalize_architecture_value(platform_facts.machine)
+    if platform_facts.system != "Darwin":
+        return ArchitectureFacts(
+            host_architecture=process_architecture,
+            process_architecture=process_architecture,
+            translation_mode="native" if process_architecture != "unknown" else "unknown",
+        )
+
+    host_architecture = _detect_macos_host_architecture(
+        platform_facts=platform_facts,
+        command_runner=command_runner,
+        command_timeout_seconds=command_timeout_seconds,
+        maximum_output_bytes=maximum_output_bytes,
+    )
+    translation_mode = _detect_macos_translation_mode(
+        host_architecture=host_architecture,
+        process_architecture=process_architecture,
+        command_runner=command_runner,
+        command_timeout_seconds=command_timeout_seconds,
+        maximum_output_bytes=maximum_output_bytes,
+    )
+    if host_architecture == "unknown" and process_architecture != "unknown":
+        host_architecture = process_architecture
+    return ArchitectureFacts(
+        host_architecture=host_architecture,
+        process_architecture=process_architecture,
+        translation_mode=translation_mode,
+    )
+
+
 def _truncate_text(value: str, maximum_output_bytes: int) -> tuple[str, bool]:
     encoded = value.encode("utf-8", errors="replace")
     if len(encoded) <= maximum_output_bytes:
@@ -230,3 +274,59 @@ def _coerce_output(value: bytes | str | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
     return value
+
+
+def _detect_macos_host_architecture(
+    *,
+    platform_facts: PlatformFacts,
+    command_runner: CommandRunner,
+    command_timeout_seconds: float,
+    maximum_output_bytes: int,
+) -> str:
+    result = command_runner.run(
+        ["sysctl", "-n", "hw.optional.arm64"],
+        timeout_seconds=command_timeout_seconds,
+        maximum_output_bytes=maximum_output_bytes,
+    )
+    if result.exit_code == 0:
+        value = result.stdout.strip()
+        if value == "1":
+            return "arm64"
+        if value == "0":
+            return "x86_64"
+    release_upper = platform_facts.release.upper()
+    version_upper = platform_facts.version.upper()
+    if "ARM64" in release_upper or "ARM64" in version_upper:
+        return "arm64"
+    return _normalize_architecture_value(platform_facts.machine)
+
+
+def _detect_macos_translation_mode(
+    *,
+    host_architecture: str,
+    process_architecture: str,
+    command_runner: CommandRunner,
+    command_timeout_seconds: float,
+    maximum_output_bytes: int,
+) -> str:
+    if host_architecture == "unknown" or process_architecture == "unknown":
+        return "unknown"
+    if host_architecture == process_architecture:
+        return "native"
+    result = command_runner.run(
+        ["sysctl", "-n", "sysctl.proc_translated"],
+        timeout_seconds=command_timeout_seconds,
+        maximum_output_bytes=maximum_output_bytes,
+    )
+    if result.exit_code == 0 and result.stdout.strip() == "1":
+        return "rosetta"
+    return "unknown"
+
+
+def _normalize_architecture_value(value: str) -> str:
+    normalized = value.strip().lower()
+    if normalized in {"arm64", "aarch64"}:
+        return "arm64"
+    if normalized in {"x86_64", "amd64", "i386"}:
+        return "x86_64"
+    return normalized or "unknown"
