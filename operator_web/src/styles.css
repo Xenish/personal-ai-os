@@ -296,6 +296,11 @@ textarea {
 	color: var(--danger);
 }
 
+.banner.warning {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+
 .banner.info {
 	background: var(--accent-soft);
 	color: var(--accent);
@@ -322,6 +327,18 @@ textarea {
 	overflow-wrap: anywhere;
 }
 
+.plain-text-block {
+	margin: 0;
+	padding: 12px;
+	border-radius: 16px;
+	border: 1px solid var(--line);
+	background: #fff;
+	color: var(--text);
+	font-family: "IBM Plex Mono", "SFMono-Regular", monospace;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 .description-list {
 	display: grid;
 	gap: 8px;
@@ -335,6 +352,19 @@ textarea {
 
 .section-spacing {
 	margin-top: 18px;
+}
+
+.section-spacing-tight {
+	margin-top: 8px;
+}
+
+.compact-stack {
+	gap: 8px;
+}
+
+.json-details summary {
+	cursor: pointer;
+	font-weight: 600;
 }
 
 @media (max-width: 980px) {

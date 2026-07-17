@@ -218,6 +218,85 @@ type ToolVersionListResponse = {
 type ToolActivateVersionRequest = {
 	version: string;
 };
+type SkillKind = "instruction_only" | "executable_guidance" | "workflow";
+type SkillAllowedTool = {
+	tool_id: string;
+	required: boolean;
+};
+type SkillResource = {
+	logical_path: string;
+	resource_kind: string;
+	content_type: string;
+	size_bytes: number;
+	sha256: string;
+	required: boolean;
+	executable_indicator: boolean;
+	description?: string | null;
+};
+type SkillSummary = {
+	skill_id: string;
+	name: string;
+	description: string;
+	skill_kind: SkillKind;
+	active_version: string;
+	enabled: boolean;
+	imported_source_format: string;
+	deprecation_state: string;
+	allowed_tool_count: number;
+	resource_count: number;
+	created_at: string;
+};
+type SkillListResponse = {
+	items: SkillSummary[];
+	next_cursor: string | null;
+};
+type SkillDetail = SkillSummary & {
+	instructions_text: string;
+	input_schema: Record<string, unknown>;
+	output_schema: Record<string, unknown>;
+	required_capabilities: string[];
+	permission_scopes: Record<string, unknown>;
+	model_hints: Record<string, unknown>;
+	examples: Array<Record<string, unknown>>;
+	evaluation_criteria: Array<Record<string, unknown>>;
+	compatibility_metadata: Record<string, unknown>;
+	worker_environment_requirements: Record<string, unknown>;
+	provenance: Record<string, unknown>;
+	immutable_package_hash: string;
+	format_version: string;
+	allowed_tools: SkillAllowedTool[];
+	resources: SkillResource[];
+};
+type SkillVersion = {
+	skill_id: string;
+	name: string;
+	description: string;
+	version: string;
+	is_active: boolean;
+	enabled: boolean;
+	format_version: string;
+	skill_kind: SkillKind;
+	instructions_text: string;
+	input_schema: Record<string, unknown>;
+	output_schema: Record<string, unknown>;
+	required_capabilities: string[];
+	permission_scopes: Record<string, unknown>;
+	model_hints: Record<string, unknown>;
+	examples: Array<Record<string, unknown>>;
+	evaluation_criteria: Array<Record<string, unknown>>;
+	compatibility_metadata: Record<string, unknown>;
+	worker_environment_requirements: Record<string, unknown>;
+	provenance: Record<string, unknown>;
+	imported_source_format: string;
+	deprecation_state: string;
+	immutable_package_hash: string;
+	allowed_tools: SkillAllowedTool[];
+	resources: SkillResource[];
+	created_at: string;
+};
+type SkillVersionListResponse = {
+	items: SkillVersion[];
+};
 type PairingCreateResponse = {
 	pairing_id: string;
 	pairing_code: string;
@@ -451,6 +530,12 @@ function riskTone(value: string): string {
 	return "error";
 }
 
+function deprecationTone(value: string): string {
+	if (value === "active") return "online";
+	if (value === "deprecated") return "degraded";
+	return "error";
+}
+
 function trustTone(value: TrustLevel): string {
 	if (value === "low") return "degraded";
 	if (value === "standard") return "busy";
@@ -481,8 +566,58 @@ function formatList(values: string[]): string {
 	return values.join(", ") || "none";
 }
 
-function renderJsonText(value: Record<string, unknown>): string {
+function renderJsonText(value: unknown): string {
 	return JSON.stringify(value, null, 2);
+}
+
+function skillKindTone(value: SkillKind): string {
+	if (value === "instruction_only") return "online";
+	if (value === "executable_guidance") return "busy";
+	return "degraded";
+}
+
+function skillKindDescription(value: SkillKind): string {
+	if (value === "instruction_only") {
+		return "guidance only";
+	}
+	if (value === "executable_guidance") {
+		return "may reference registered tools but has no direct execution authority";
+	}
+	return "declarative multi-step guidance, not a running plan";
+}
+
+function formatBoolean(value: boolean): string {
+	return value ? "yes" : "no";
+}
+
+function formatUnknownScalar(value: unknown): string {
+	if (typeof value === "string" && value.trim()) {
+		return value;
+	}
+	return "none";
+}
+
+function formatUnknownStringList(value: unknown): string {
+	if (!Array.isArray(value)) {
+		return "none";
+	}
+	return formatList(
+		value.filter((item): item is string => typeof item === "string"),
+	);
+}
+
+function formatUnknownBoolean(value: unknown): string {
+	if (typeof value !== "boolean") {
+		return "none";
+	}
+	return value ? "required" : "not required";
+}
+
+function formatMaybeNumber(value: unknown, suffix: string): string {
+	if (typeof value !== "number") {
+		return "none";
+	}
+	return `${value} ${suffix}`;
 }
 
 function RequireAuth({ token }: { token: string }): JSX.Element {
@@ -522,6 +657,9 @@ function Layout({
 					</NavLink>
 					<NavLink className="nav-link" to="/tools">
 						Tool Registry
+					</NavLink>
+					<NavLink className="nav-link" to="/skills">
+						Skill Registry
 					</NavLink>
 				</nav>
 				<div className="section-spacing stack">
@@ -1709,13 +1847,655 @@ function SchemaBlock({
 	value,
 }: {
 	summary: string;
-	value: Record<string, unknown>;
+	value: unknown;
 }): JSX.Element {
 	return (
-		<details>
+		<details className="json-details">
 			<summary>{summary}</summary>
 			<pre className="code-block">{renderJsonText(value)}</pre>
 		</details>
+	);
+}
+
+function InstructionsBlock({
+	text,
+}: {
+	text: string;
+}): JSX.Element {
+	return <pre className="plain-text-block">{text}</pre>;
+}
+
+function SkillKindBadge({
+	value,
+}: {
+	value: SkillKind;
+}): JSX.Element {
+	return (
+		<span className="status-chip" data-tone={skillKindTone(value)}>
+			{value}
+		</span>
+	);
+}
+
+function SkillRegistryNotices(): JSX.Element {
+	return (
+		<div className="stack">
+			<div className="banner info">
+				Skill Registry V1B is informational in this milestone. Skill
+				installation, approval, review and execution are not yet implemented.
+			</div>
+			<div className="banner info">
+				Requested permissions are not granted authority. Bundled scripts and
+				resources remain inert metadata. Tool Registry remains the execution
+				gateway.
+			</div>
+		</div>
+	);
+}
+
+function SkillsPage({ api }: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const [cursor, setCursor] = useState<string | null>(null);
+	const [history, setHistory] = useState<string[]>([]);
+	const skills = usePollingData(() => {
+		const query = new URLSearchParams({ limit: "25" });
+		if (cursor) {
+			query.set("cursor", cursor);
+		}
+		return api.request<SkillListResponse>(
+			`/api/v1/operator/skills?${query.toString()}`,
+		);
+	}, [api, cursor]);
+
+	function goNext(): void {
+		if (!skills.data?.next_cursor) {
+			return;
+		}
+		setHistory((current) => [...current, cursor ?? ""]);
+		setCursor(skills.data.next_cursor);
+	}
+
+	function goPrevious(): void {
+		setHistory((current) => {
+			const next = [...current];
+			const previousCursor = next.pop() ?? "";
+			setCursor(previousCursor || null);
+			return next;
+		});
+	}
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Skill Registry</h1>
+					<p className="page-subtitle">
+						Read-only catalog of canonical native skills and their active
+						immutable versions.
+					</p>
+				</div>
+				<span className="token-chip">Last refresh: {skills.refreshLabel}</span>
+			</header>
+			<SkillRegistryNotices />
+			{skills.error ? <div className="banner error">{skills.error}</div> : null}
+			{skills.loading && !skills.data ? (
+				<div className="empty-state">Loading Skill Registry…</div>
+			) : null}
+			{skills.data?.items.length === 0 ? (
+				<div className="empty-state">No skills registered.</div>
+			) : null}
+			{skills.data?.items.length ? (
+				<>
+					<table className="data-table">
+						<thead>
+							<tr>
+								<th>Skill</th>
+								<th>Kind</th>
+								<th>Active version</th>
+								<th>Enabled</th>
+								<th>Imported format</th>
+								<th>Deprecation</th>
+								<th>Tools</th>
+								<th>Resources</th>
+								<th>Created</th>
+							</tr>
+						</thead>
+						<tbody>
+							{skills.data.items.map((skill) => (
+								<tr key={skill.skill_id}>
+									<td>
+										<div>
+											<Link to={`/skills/${skill.skill_id}`}>{skill.name}</Link>
+										</div>
+										<div className="meta">{skill.skill_id}</div>
+										<div className="meta">{skill.description}</div>
+									</td>
+									<td>
+										<SkillKindBadge value={skill.skill_kind} />
+										<div className="meta section-spacing-tight">
+											{skillKindDescription(skill.skill_kind)}
+										</div>
+									</td>
+									<td>{skill.active_version}</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={skill.enabled ? "online" : "disabled"}
+										>
+											{skill.enabled ? "enabled" : "disabled"}
+										</span>
+									</td>
+									<td>{skill.imported_source_format}</td>
+									<td>
+										<span
+											className="status-chip"
+											data-tone={deprecationTone(skill.deprecation_state)}
+										>
+											{skill.deprecation_state}
+										</span>
+									</td>
+									<td>{skill.allowed_tool_count}</td>
+									<td>{skill.resource_count}</td>
+									<td>{formatDateTime(skill.created_at)}</td>
+								</tr>
+							))}
+						</tbody>
+					</table>
+					<div className="inline-actions">
+						<button
+							className="ghost-button"
+							disabled={history.length === 0}
+							onClick={goPrevious}
+							type="button"
+						>
+							Previous
+						</button>
+						<button
+							className="ghost-button"
+							disabled={!skills.data.next_cursor}
+							onClick={goNext}
+							type="button"
+						>
+							Next
+						</button>
+					</div>
+				</>
+			) : null}
+		</section>
+	);
+}
+
+function SkillDetailPage({
+	api,
+}: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const { skillId = "" } = useParams();
+	const navigate = useNavigate();
+	const detail = usePollingData(
+		() => api.request<SkillDetail>(`/api/v1/operator/skills/${skillId}`),
+		[api, skillId],
+	);
+
+	if (!skillId) {
+		return <Navigate to="/skills" replace />;
+	}
+
+	const skill = detail.data;
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Skill detail</h1>
+					<p className="page-subtitle">
+						Read-only view of the stable skill definition and its active
+						immutable version.
+					</p>
+				</div>
+				<div className="inline-actions">
+					<Link className="ghost-button" to={`/skills/${skillId}/versions`}>
+						View versions
+					</Link>
+					<button
+						className="ghost-button"
+						onClick={() => navigate("/skills")}
+						type="button"
+					>
+						Back
+					</button>
+				</div>
+			</header>
+			<SkillRegistryNotices />
+			{detail.error ? <div className="banner error">{detail.error}</div> : null}
+			{detail.loading && !skill ? (
+				<div className="empty-state">Loading skill detail…</div>
+			) : null}
+			{skill ? (
+				<div className="stack">
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Skill Definition</h3>
+							<div className="description-list">
+								<div>
+									<strong>Skill ID</strong>
+									<span>{skill.skill_id}</span>
+								</div>
+								<div>
+									<strong>Name</strong>
+									<span>{skill.name}</span>
+								</div>
+								<div>
+									<strong>Description</strong>
+									<span>{skill.description}</span>
+								</div>
+								<div>
+									<strong>Created</strong>
+									<span>{formatDateTime(skill.created_at)}</span>
+								</div>
+								<div>
+									<strong>Enabled state</strong>
+									<span
+										className="status-chip"
+										data-tone={skill.enabled ? "online" : "disabled"}
+									>
+										{skill.enabled ? "enabled" : "disabled"}
+									</span>
+								</div>
+								<div>
+									<strong>Read-only status</strong>
+									<span>informational only</span>
+								</div>
+							</div>
+						</div>
+						<div className="panel">
+							<h3>Active Skill Version</h3>
+							<div className="description-list">
+								<div>
+									<strong>Active version</strong>
+									<span>{skill.active_version}</span>
+								</div>
+								<div>
+									<strong>Skill kind</strong>
+									<div className="stack compact-stack">
+										<SkillKindBadge value={skill.skill_kind} />
+										<span className="meta">
+											{skillKindDescription(skill.skill_kind)}
+										</span>
+									</div>
+								</div>
+								<div>
+									<strong>Format version</strong>
+									<span>{skill.format_version}</span>
+								</div>
+								<div>
+									<strong>Immutable package hash</strong>
+									<span>{skill.immutable_package_hash}</span>
+								</div>
+								<div>
+									<strong>Imported source format</strong>
+									<span>{skill.imported_source_format}</span>
+								</div>
+								<div>
+									<strong>Deprecation state</strong>
+									<span
+										className="status-chip"
+										data-tone={deprecationTone(skill.deprecation_state)}
+									>
+										{skill.deprecation_state}
+									</span>
+								</div>
+							</div>
+						</div>
+					</div>
+					<div className="panel">
+						<h3>Instructions</h3>
+						<p className="meta">
+							Instruction text is rendered as untrusted plain text only.
+						</p>
+						<InstructionsBlock text={skill.instructions_text} />
+					</div>
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Requested Permissions</h3>
+							<p className="meta">
+								Requested permissions are not granted authority.
+							</p>
+							<SchemaBlock
+								summary="Permission scopes JSON"
+								value={skill.permission_scopes}
+							/>
+							<div className="description-list section-spacing">
+								<div>
+									<strong>Required capabilities</strong>
+									<span>{formatList(skill.required_capabilities)}</span>
+								</div>
+							</div>
+						</div>
+						<div className="panel">
+							<h3>Allowed Tools</h3>
+							{skill.allowed_tools.length ? (
+								<table className="data-table">
+									<thead>
+										<tr>
+											<th>Tool ID</th>
+											<th>Required</th>
+										</tr>
+									</thead>
+									<tbody>
+										{skill.allowed_tools.map((tool) => (
+											<tr key={tool.tool_id}>
+												<td>{tool.tool_id}</td>
+												<td>{formatBoolean(tool.required)}</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+							) : (
+								<div className="empty-state">No allowed tools declared.</div>
+							)}
+						</div>
+					</div>
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Compatibility</h3>
+							<SchemaBlock
+								summary="Compatibility metadata JSON"
+								value={skill.compatibility_metadata}
+							/>
+							<SchemaBlock summary="Model hints JSON" value={skill.model_hints} />
+							<SchemaBlock
+								summary="Evaluation criteria JSON"
+								value={skill.evaluation_criteria}
+							/>
+							<SchemaBlock summary="Examples JSON" value={skill.examples} />
+						</div>
+						<div className="panel">
+							<h3>Worker Requirements</h3>
+							<p className="meta">
+								Future Worker Agent diagnostics only. No automatic installers.
+							</p>
+							<div className="description-list">
+								<div>
+									<strong>Required runtime families</strong>
+									<span>
+										{formatUnknownStringList(
+											skill.worker_environment_requirements
+												.required_runtime_families,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Minimum Python version</strong>
+									<span>
+										{formatUnknownScalar(
+											skill.worker_environment_requirements
+												.minimum_python_version,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Docker requirement</strong>
+									<span>
+										{formatUnknownBoolean(
+											skill.worker_environment_requirements.docker_required,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Worker capabilities</strong>
+									<span>
+										{formatUnknownStringList(
+											skill.worker_environment_requirements
+												.required_registered_worker_capabilities,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Optional system packages</strong>
+									<span>
+										{formatUnknownStringList(
+											skill.worker_environment_requirements
+												.optional_system_packages,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Minimum memory</strong>
+									<span>
+										{formatMaybeNumber(
+											skill.worker_environment_requirements.minimum_memory_mb,
+											"MB",
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Minimum disk</strong>
+									<span>
+										{formatMaybeNumber(
+											skill.worker_environment_requirements.minimum_disk_mb,
+											"MB",
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Supported operating systems</strong>
+									<span>
+										{formatUnknownStringList(
+											skill.worker_environment_requirements
+												.supported_operating_systems,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>Architecture</strong>
+									<span>
+										{formatUnknownStringList(
+											skill.worker_environment_requirements
+												.architecture_constraints,
+										)}
+									</span>
+								</div>
+								<div>
+									<strong>GPU requirements</strong>
+									<span>
+										{formatUnknownScalar(
+											skill.worker_environment_requirements.gpu_requirements,
+										)}
+									</span>
+								</div>
+							</div>
+						</div>
+					</div>
+					<div className="detail-grid">
+						<div className="panel">
+							<h3>Resources</h3>
+							<p className="meta">
+								Bundled scripts and resources are inert metadata in V1B.
+							</p>
+							{skill.resources.length ? (
+								<div className="stack">
+									<table className="data-table">
+										<thead>
+											<tr>
+												<th>Logical path</th>
+												<th>Kind</th>
+												<th>Content type</th>
+												<th>Size</th>
+												<th>SHA-256</th>
+												<th>Required</th>
+												<th>Executable</th>
+											</tr>
+										</thead>
+										<tbody>
+											{skill.resources.map((resource) => (
+												<tr key={resource.logical_path}>
+													<td>
+														<div>{resource.logical_path}</div>
+														{resource.description ? (
+															<div className="meta">{resource.description}</div>
+														) : null}
+													</td>
+													<td>{resource.resource_kind}</td>
+													<td>{resource.content_type}</td>
+													<td>{formatBytes(resource.size_bytes)}</td>
+													<td>{resource.sha256}</td>
+													<td>{formatBoolean(resource.required)}</td>
+													<td>{formatBoolean(resource.executable_indicator)}</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+									{skill.resources.some((resource) => resource.executable_indicator) ? (
+										<div className="banner warning">
+											Some resources carry an executable indicator, but they remain
+											inert and cannot execute through Skill Registry V1B.
+										</div>
+									) : null}
+								</div>
+							) : (
+								<div className="empty-state">No resource metadata declared.</div>
+							)}
+						</div>
+						<div className="panel">
+							<h3>Provenance</h3>
+							<SchemaBlock summary="Provenance JSON" value={skill.provenance} />
+						</div>
+					</div>
+					<div className="panel">
+						<h3>Schemas</h3>
+						<div className="stack">
+							<SchemaBlock summary="Input schema" value={skill.input_schema} />
+							<SchemaBlock summary="Output schema" value={skill.output_schema} />
+						</div>
+					</div>
+				</div>
+			) : null}
+		</section>
+	);
+}
+
+function SkillVersionsPage({
+	api,
+}: { api: ReturnType<typeof useApi> }): JSX.Element {
+	const { skillId = "" } = useParams();
+	const navigate = useNavigate();
+	const versions = usePollingData(
+		() =>
+			api.request<SkillVersionListResponse>(
+				`/api/v1/operator/skills/${skillId}/versions`,
+			),
+		[api, skillId],
+	);
+
+	if (!skillId) {
+		return <Navigate to="/skills" replace />;
+	}
+
+	return (
+		<section className="stack">
+			<header className="page-header">
+				<div>
+					<h1>Skill version history</h1>
+					<p className="page-subtitle">
+						Read-only immutable version history for <code>{skillId}</code>.
+					</p>
+				</div>
+				<div className="inline-actions">
+					<Link className="ghost-button" to={`/skills/${skillId}`}>
+						Back to detail
+					</Link>
+					<button
+						className="ghost-button"
+						onClick={() => navigate("/skills")}
+						type="button"
+					>
+						Back to registry
+					</button>
+				</div>
+			</header>
+			<SkillRegistryNotices />
+			{versions.error ? <div className="banner error">{versions.error}</div> : null}
+			{versions.loading && !versions.data ? (
+				<div className="empty-state">Loading skill versions…</div>
+			) : null}
+			{versions.data?.items.length === 0 ? (
+				<div className="empty-state">No skill versions found.</div>
+			) : null}
+			{versions.data?.items.length ? (
+				<div className="stack">
+					{versions.data.items.map((version) => (
+						<div className="panel" key={`${version.skill_id}:${version.version}`}>
+							<div className="page-header">
+								<div>
+									<h3>{version.name}</h3>
+									<p className="page-subtitle">
+										{version.version} · {version.description}
+									</p>
+								</div>
+								<div className="inline-actions">
+									<span
+										className="status-chip"
+										data-tone={version.is_active ? "online" : "disabled"}
+									>
+										{version.is_active ? "active" : "inactive"}
+									</span>
+									<span
+										className="status-chip"
+										data-tone={version.enabled ? "online" : "disabled"}
+									>
+										{version.enabled ? "enabled" : "disabled"}
+									</span>
+								</div>
+							</div>
+							<div className="detail-grid">
+								<div className="description-list">
+									<div>
+										<strong>Package hash</strong>
+										<span>{version.immutable_package_hash}</span>
+									</div>
+									<div>
+										<strong>Format version</strong>
+										<span>{version.format_version}</span>
+									</div>
+									<div>
+										<strong>Skill kind</strong>
+										<div className="stack compact-stack">
+											<SkillKindBadge value={version.skill_kind} />
+											<span className="meta">
+												{skillKindDescription(version.skill_kind)}
+											</span>
+										</div>
+									</div>
+									<div>
+										<strong>Created</strong>
+										<span>{formatDateTime(version.created_at)}</span>
+									</div>
+								</div>
+								<div className="description-list">
+									<div>
+										<strong>Imported source format</strong>
+										<span>{version.imported_source_format}</span>
+									</div>
+									<div>
+										<strong>Deprecation state</strong>
+										<span
+											className="status-chip"
+											data-tone={deprecationTone(version.deprecation_state)}
+										>
+											{version.deprecation_state}
+										</span>
+									</div>
+									<div>
+										<strong>Provenance</strong>
+										<pre className="code-block">
+											{renderJsonText(version.provenance)}
+										</pre>
+									</div>
+								</div>
+							</div>
+						</div>
+					))}
+				</div>
+			) : null}
+		</section>
 	);
 }
 
@@ -2417,6 +3197,15 @@ export function OperatorWebApp(): JSX.Element {
 					<Route
 						path="/tools/:toolId/versions"
 						element={<ToolVersionsPage api={api} />}
+					/>
+					<Route path="/skills" element={<SkillsPage api={api} />} />
+					<Route
+						path="/skills/:skillId"
+						element={<SkillDetailPage api={api} />}
+					/>
+					<Route
+						path="/skills/:skillId/versions"
+						element={<SkillVersionsPage api={api} />}
 					/>
 				</Route>
 			</Route>

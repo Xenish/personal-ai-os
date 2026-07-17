@@ -197,6 +197,167 @@ const toolVersionsAfterActivation = {
 	],
 };
 
+const skillListPageOne = {
+	items: [
+		{
+			skill_id: "code_review_basic",
+			name: "Code Review Basic",
+			description: "Performs structured static code review guidance.",
+			skill_kind: "instruction_only",
+			active_version: "1.0.0",
+			enabled: true,
+			imported_source_format: "native_v1",
+			deprecation_state: "active",
+			allowed_tool_count: 0,
+			resource_count: 1,
+			created_at: "2026-07-17T08:00:00Z",
+		},
+	],
+	next_cursor: "skill-cursor-2",
+};
+
+const skillListPageTwo = {
+	items: [
+		{
+			skill_id: "review.workflow",
+			name: "Review Workflow",
+			description: "Declarative multi-step guidance for review flows.",
+			skill_kind: "workflow",
+			active_version: "2.0.0",
+			enabled: false,
+			imported_source_format: "native_v1",
+			deprecation_state: "deprecated",
+			allowed_tool_count: 1,
+			resource_count: 2,
+			created_at: "2026-07-17T09:00:00Z",
+		},
+	],
+	next_cursor: null,
+};
+
+const skillDetailResponse = {
+	skill_id: "code_review_basic",
+	name: "Code Review Basic",
+	description: "Review code changes without execution.",
+	skill_kind: "instruction_only",
+	active_version: "1.0.0",
+	enabled: true,
+	imported_source_format: "native_v1",
+	deprecation_state: "active",
+	allowed_tool_count: 0,
+	resource_count: 2,
+	created_at: "2026-07-17T08:00:00Z",
+	instructions_text:
+		"# Code Review Basic\n\nTreat **all** code as untrusted.\n<img src=x onerror=alert(1)>\n",
+	input_schema: {},
+	output_schema: {},
+	required_capabilities: [],
+	permission_scopes: {
+		filesystem_read_scopes: [],
+		filesystem_write_scopes: [],
+		network_domain_scopes: [],
+		registered_tool_ids: [],
+		artifact_access: { read: false, write: false },
+		secret_references: [],
+		worker_capability_requirements: [],
+		system_impact_flags: [],
+	},
+	model_hints: { preferred_model_families: ["gpt", "local"] },
+	examples: [{ title: "Example", description: "Review a diff" }],
+	evaluation_criteria: [{ criterion_id: "findings_first", required: true }],
+	compatibility_metadata: {
+		supported_model_families: ["gpt", "claude", "gemini", "local"],
+	},
+	worker_environment_requirements: {
+		required_runtime_families: ["python"],
+		minimum_python_version: "3.12",
+		docker_required: false,
+		required_registered_worker_capabilities: ["python.safe"],
+		optional_system_packages: ["git"],
+		minimum_memory_mb: 512,
+		minimum_disk_mb: 256,
+		supported_operating_systems: ["macos", "linux"],
+		architecture_constraints: ["arm64"],
+		gpu_requirements: "none",
+	},
+	provenance: { source_type: "native", source_identifier: "core" },
+	immutable_package_hash: "skill-hash-1",
+	format_version: "skill-package-spec-v1",
+	allowed_tools: [],
+	resources: [
+		{
+			logical_path: "SKILL.md",
+			resource_kind: "instruction",
+			content_type: "text/markdown",
+			size_bytes: 128,
+			sha256: "a".repeat(64),
+			required: true,
+			executable_indicator: false,
+			description: "Primary instructions",
+		},
+		{
+			logical_path: "scripts/review.py",
+			resource_kind: "script",
+			content_type: "text/x-python",
+			size_bytes: 256,
+			sha256: "b".repeat(64),
+			required: false,
+			executable_indicator: true,
+			description: "Inert example script",
+		},
+	],
+};
+
+const skillDetailWithToolResponse = {
+	...skillDetailResponse,
+	skill_id: "review.echo.bound",
+	name: "Review Echo Bound",
+	skill_kind: "executable_guidance",
+	description: "May reference a registered tool without direct execution.",
+	allowed_tool_count: 1,
+	allowed_tools: [{ tool_id: "echo", required: true }],
+};
+
+const skillDetailMissingOptionalFieldsResponse = {
+	...skillDetailResponse,
+	worker_environment_requirements: {},
+	resources: [
+		{
+			logical_path: "SKILL.md",
+			resource_kind: "instruction",
+			content_type: "text/markdown",
+			size_bytes: 64,
+			sha256: "c".repeat(64),
+			required: true,
+			executable_indicator: false,
+		},
+	],
+};
+
+const skillVersionsResponse = {
+	items: [
+		{
+			...skillDetailResponse,
+			version: "1.0.0",
+			is_active: true,
+			created_at: "2026-07-17T08:00:00Z",
+		},
+		{
+			...skillDetailResponse,
+			version: "0.9.0",
+			skill_kind: "workflow",
+			name: "Review Workflow",
+			description: "Declarative multi-step guidance for review flows.",
+			is_active: false,
+			enabled: false,
+			imported_source_format: "unknown_external",
+			deprecation_state: "deprecated",
+			immutable_package_hash: "skill-hash-0",
+			created_at: "2026-07-16T08:00:00Z",
+		},
+	],
+};
+
 describe("Operator Web V1", () => {
 	beforeEach(() => {
 		sessionStorage.clear();
@@ -683,6 +844,24 @@ describe("Operator Web V1", () => {
 		).toHaveAttribute("href", "/tools");
 	});
 
+	it("shows Skill Registry in navigation", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValue(
+					new Response(JSON.stringify({ items: [], next_cursor: null })),
+				),
+		);
+
+		renderApp("/skills");
+
+		expect(
+			await screen.findByRole("link", { name: "Skill Registry" }),
+		).toHaveAttribute("href", "/skills");
+	});
+
 	it("renders Tool Registry list, badges and binding summaries", async () => {
 		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
 		vi.stubGlobal(
@@ -1021,5 +1200,197 @@ describe("Operator Web V1", () => {
 		expect(
 			screen.queryByText("Active version updated to 1.1.0."),
 		).not.toBeInTheDocument();
+	});
+
+	it("renders Skill Registry list and seed skill metadata", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response(JSON.stringify(skillListPageOne))),
+		);
+
+		renderApp("/skills");
+
+		expect(
+			await screen.findByRole("heading", { name: "Skill Registry" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("Code Review Basic")).toBeInTheDocument();
+		expect(screen.getByText("code_review_basic")).toBeInTheDocument();
+		expect(screen.getByText("instruction_only")).toBeInTheDocument();
+		expect(screen.getByText("guidance only")).toBeInTheDocument();
+		expect(screen.getByText("1.0.0")).toBeInTheDocument();
+		expect(screen.getByText("native_v1")).toBeInTheDocument();
+		expect(screen.getByText("active")).toBeInTheDocument();
+		expect(screen.getByText("enabled")).toBeInTheDocument();
+		expect(screen.getByText("Performs structured static code review guidance.")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /enable|disable|activate|install|review|execute/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("supports cursor pagination in Skill Registry", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(JSON.stringify(skillListPageOne)))
+			.mockResolvedValueOnce(new Response(JSON.stringify(skillListPageTwo)))
+			.mockResolvedValueOnce(new Response(JSON.stringify(skillListPageOne)));
+		vi.stubGlobal("fetch", fetchMock);
+
+		renderApp("/skills");
+
+		expect(await screen.findByText("Code Review Basic")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Next" }));
+		expect(await screen.findByText("Review Workflow")).toBeInTheDocument();
+		expect(fetchMock).toHaveBeenCalledWith(
+			"/api/v1/operator/skills?limit=25&cursor=skill-cursor-2",
+			expect.anything(),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Previous" }));
+		expect(await screen.findByText("Code Review Basic")).toBeInTheDocument();
+	});
+
+	it("renders Skill detail with plain-text instructions and safe JSON sections", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response(JSON.stringify(skillDetailResponse))),
+		);
+
+		renderApp("/skills/code_review_basic");
+
+		expect(await screen.findByText("Skill Definition")).toBeInTheDocument();
+		expect(screen.getByText("code_review_basic")).toBeInTheDocument();
+		expect(screen.getByText("Review code changes without execution.")).toBeInTheDocument();
+		expect(screen.getByText("skill-package-spec-v1")).toBeInTheDocument();
+		expect(screen.getByText("skill-hash-1")).toBeInTheDocument();
+		expect(screen.getByText(/Treat \*\*all\*\* code as untrusted\./)).toBeInTheDocument();
+		expect(
+			screen.getByText(/<img src=x onerror=alert\(1\)>/),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("img")).not.toBeInTheDocument();
+		expect(screen.getByText(/"preferred_model_families"/)).toBeInTheDocument();
+		expect(screen.getByText(/"artifact_access"/)).toBeInTheDocument();
+		expect(screen.getByText("No allowed tools declared.")).toBeInTheDocument();
+		expect(screen.getByText("scripts/review.py")).toBeInTheDocument();
+		expect(screen.getByText("Some resources carry an executable indicator, but they remain inert and cannot execute through Skill Registry V1B.")).toBeInTheDocument();
+		expect(screen.getByText("python")).toBeInTheDocument();
+		expect(screen.getByText("3.12")).toBeInTheDocument();
+		expect(screen.getByText("not required")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /enable|disable|activate|install|review|execute/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("renders Skill detail allowed tools and kind badge text", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify(skillDetailWithToolResponse)),
+			),
+		);
+
+		renderApp("/skills/review.echo.bound");
+
+		expect(await screen.findByText("executable_guidance")).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"may reference registered tools but has no direct execution authority",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByText("echo")).toBeInTheDocument();
+		expect(screen.getAllByText("yes").length).toBeGreaterThanOrEqual(1);
+	});
+
+	it("renders Skill version history with active indicator", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response(JSON.stringify(skillVersionsResponse))),
+		);
+
+		renderApp("/skills/code_review_basic/versions");
+
+		expect(
+			await screen.findByRole("heading", { name: "Skill version history" }),
+		).toBeInTheDocument();
+		expect(screen.getByText("skill-hash-1")).toBeInTheDocument();
+		expect(screen.getByText("skill-hash-0")).toBeInTheDocument();
+		expect(screen.getAllByText("active").length).toBeGreaterThanOrEqual(1);
+		expect(screen.getByText("inactive")).toBeInTheDocument();
+		expect(screen.getByText("unknown_external")).toBeInTheDocument();
+		expect(screen.getByText("workflow")).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /activate|enable|disable|install|review|execute/i }),
+		).not.toBeInTheDocument();
+	});
+
+	it("shows loading and empty states for Skill Registry", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		let resolveFetch: ((response: Response) => void) | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						resolveFetch = resolve;
+					}),
+			),
+		);
+
+		renderApp("/skills");
+
+		expect(screen.getByText("Loading Skill Registry…")).toBeInTheDocument();
+		resolveFetch?.(
+			new Response(JSON.stringify({ items: [], next_cursor: null })),
+		);
+		expect(await screen.findByText("No skills registered.")).toBeInTheDocument();
+	});
+
+	it("handles auth failure on Skill Registry consistently", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(new Response("nope", { status: 401 })),
+		);
+
+		renderApp("/skills");
+
+		expect(
+			await screen.findByRole("heading", { name: "Operator Web V1" }),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("admin-token-input")).toBeInTheDocument();
+	});
+
+	it("surfaces temporary API failures on Skill detail", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockRejectedValue(new Error("temporary outage")),
+		);
+
+		renderApp("/skills/code_review_basic");
+
+		expect(await screen.findByText("temporary outage")).toBeInTheDocument();
+		expect(
+			screen.getByRole("heading", { name: "Skill detail" }),
+		).toBeInTheDocument();
+	});
+
+	it("handles missing optional Worker Agent metadata safely", async () => {
+		sessionStorage.setItem("personal-ai-operator-admin-token", "secret-token");
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue(
+				new Response(JSON.stringify(skillDetailMissingOptionalFieldsResponse)),
+			),
+		);
+
+		renderApp("/skills/code_review_basic");
+
+		expect(await screen.findByText("Worker Requirements")).toBeInTheDocument();
+		expect(screen.getAllByText("none").length).toBeGreaterThanOrEqual(8);
+		expect(screen.queryByText("/Users/")).not.toBeInTheDocument();
 	});
 });
