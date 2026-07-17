@@ -14,6 +14,7 @@ from personal_ai_os.api.dependencies import (
 )
 from personal_ai_os.application.errors import (
     AuthorizationError,
+    CodedConflictError,
     ConflictError,
     InvalidRequestError,
     NotFoundError,
@@ -137,6 +138,11 @@ async def create_job(
         )
     except InvalidRequestError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_conflict_detail(exc),
+        ) from exc
     return _create_job_response(result)
 
 
@@ -162,7 +168,10 @@ async def enqueue_python_script_job(
     except InvalidRequestError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except (ConflictError, AuthorizationError) as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_conflict_detail(exc),
+        ) from exc
     return _job_detail_response(result)
 
 
@@ -339,3 +348,9 @@ def _attempt_terminal_response(result: AttemptTerminalResult) -> AttemptTerminal
         job_state=result.job_state,
         attempt_state=result.attempt_state,
     )
+
+
+def _conflict_detail(exc: ConflictError | AuthorizationError) -> str | dict[str, str]:
+    if isinstance(exc, CodedConflictError):
+        return {"code": exc.error_code, "message": str(exc)}
+    return str(exc)

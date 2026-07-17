@@ -39,6 +39,14 @@ class ToolMutationRecord:
     active_version: ToolVersion
 
 
+@dataclass(frozen=True)
+class ToolBindingRecord:
+    definition: ToolDefinition
+    active_pointer: ToolActiveVersion
+    active_version: ToolVersion
+    binding: ToolExecutionBinding
+
+
 class ToolRegistryRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -163,6 +171,36 @@ class ToolRegistryRepository:
             definition=row[0],
             active_pointer=row[1],
             active_version=row[2],
+        )
+
+    async def get_tool_binding_record_for_update(
+        self,
+        tool_id: str,
+    ) -> ToolBindingRecord | None:
+        stmt = (
+            select(
+                ToolDefinition,
+                ToolActiveVersion,
+                ToolVersion,
+                ToolExecutionBinding,
+            )
+            .select_from(ToolDefinition)
+            .join(ToolActiveVersion, ToolActiveVersion.tool_definition_id == ToolDefinition.id)
+            .join(ToolVersion, ToolVersion.id == ToolActiveVersion.active_tool_version_id)
+            .join(ToolExecutionBinding, ToolExecutionBinding.tool_version_id == ToolVersion.id)
+            .where(ToolDefinition.tool_id == tool_id)
+            .limit(1)
+            .with_for_update(of=ToolActiveVersion)
+        )
+        result = await self._session.execute(stmt)
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return ToolBindingRecord(
+            definition=row[0],
+            active_pointer=row[1],
+            active_version=row[2],
+            binding=row[3],
         )
 
     async def get_tool_version_for_definition(

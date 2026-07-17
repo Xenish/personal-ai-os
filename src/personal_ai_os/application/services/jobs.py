@@ -24,6 +24,7 @@ from personal_ai_os.application.python_jobs import (
     PythonScriptExecutionResult,
     PythonScriptJobPayload,
 )
+from personal_ai_os.application.tool_bindings import NativeToolBindingResolver
 from personal_ai_os.domain.jobs.state_machine import (
     ensure_valid_job_state_transition,
 )
@@ -121,6 +122,7 @@ class JobLeasingService:
         self._settings = settings
         self._repository = JobRepository(session)
         self._artifact_repository = ArtifactRepository(session)
+        self._binding_resolver = NativeToolBindingResolver(session)
 
     async def create_job(
         self,
@@ -133,7 +135,10 @@ class JobLeasingService:
         max_attempts: int,
         available_at: datetime | None,
     ) -> CreatedJob:
+        if job_type == "echo":
+            await self._binding_resolver.require_echo_create_binding()
         if job_type == PYTHON_SCRIPT_JOB_TYPE:
+            await self._binding_resolver.require_python_script_binding()
             if payload:
                 raise InvalidRequestError("python script jobs do not accept inline payload content")
             if required_capabilities:
@@ -182,6 +187,7 @@ class JobLeasingService:
         schema_version: int,
         arguments: list[str],
     ) -> JobDetail:
+        await self._binding_resolver.require_python_script_binding()
         if schema_version != PYTHON_SCRIPT_SCHEMA_VERSION:
             raise InvalidRequestError("unsupported python script schema_version")
         _validate_python_script_arguments(
