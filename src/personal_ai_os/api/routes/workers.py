@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from personal_ai_os.api.dependencies import (
     get_worker_registry_service,
     require_admin_token,
+    require_current_worker,
     require_worker_auth,
 )
 from personal_ai_os.application.errors import ConflictError, NotFoundError
@@ -144,6 +145,13 @@ async def heartbeat_worker(
     )
 
 
+@router.get("/me", response_model=WorkerSummaryResponse)
+async def get_current_worker(
+    worker: Annotated[Any, Depends(require_current_worker)],
+) -> WorkerSummaryResponse:
+    return _worker_summary_response(worker)
+
+
 @router.get(
     "",
     response_model=list[WorkerSummaryResponse],
@@ -211,14 +219,23 @@ async def revoke_worker(
 
 
 def _worker_summary_response(worker: Any) -> WorkerSummaryResponse:
+    worker_identifier = getattr(worker, "worker_id", None)
+    if worker_identifier is None:
+        worker_identifier = worker.id
+    capabilities = getattr(worker, "reported_capabilities", None)
+    if capabilities is None:
+        capabilities = worker.capabilities
+    effective_capabilities = getattr(worker, "effective_capabilities", None)
+    if effective_capabilities is None:
+        effective_capabilities = worker.approved_capabilities
     return WorkerSummaryResponse(
-        worker_id=worker.worker_id,
+        worker_id=worker_identifier,
         display_name=worker.display_name,
         state=worker.state,
         trust_level=worker.trust_level,
-        capabilities=list(worker.reported_capabilities),
+        capabilities=list(capabilities),
         approved_capabilities=list(worker.approved_capabilities),
-        effective_capabilities=list(worker.effective_capabilities),
+        effective_capabilities=list(effective_capabilities),
         allowed_job_types=list(worker.allowed_job_types),
         max_concurrent_jobs=worker.max_concurrent_jobs,
         public_key=worker.public_key,

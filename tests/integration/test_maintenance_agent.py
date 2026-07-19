@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from personal_ai_os.api.app import create_app
 from personal_ai_os.application.services.jobs import JobLeasingService
@@ -17,11 +17,15 @@ from personal_ai_os.domain.jobs.types import JobAttemptState, JobState
 from personal_ai_os.domain.workers.types import TrustLevel, WorkerState
 from personal_ai_os.maintenance.runtime import MaintenanceRuntime
 from personal_ai_os.persistence.db import DatabaseSessionFactory
-from personal_ai_os.persistence.models.audit import AuditEvent
 from personal_ai_os.persistence.models.jobs import Job, JobAttempt
-from personal_ai_os.persistence.models.workers import Worker, WorkerCredential, WorkerHeartbeat
+from personal_ai_os.persistence.models.workers import Worker
 from personal_ai_os.settings import Settings
 from personal_ai_os.worker.client import CoreApiClient
+from tests.integration.state_isolation import (
+    clear_worker_job_state,
+)
+
+pytestmark = pytest.mark.usefixtures("isolated_worker_job_state")
 
 
 async def test_maintenance_run_once_recovers_expired_attempts_with_batch_limit(
@@ -571,19 +575,7 @@ async def _client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 
 
 async def _clear_maintenance_tables(settings: Settings) -> None:
-    db_factory = DatabaseSessionFactory(settings.database_url)
-    async with db_factory.session() as session:
-        for model in (
-            AuditEvent,
-            JobAttempt,
-            Job,
-            WorkerHeartbeat,
-            WorkerCredential,
-            Worker,
-        ):
-            await session.execute(delete(model))
-        await session.commit()
-    await db_factory.engine.dispose()
+    await clear_worker_job_state(settings)
 
 
 async def _create_worker_with_state(

@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 
-import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
@@ -33,7 +33,7 @@ from personal_ai_os.persistence.models.tools import ToolDefinition
 from personal_ai_os.settings import Settings
 
 
-@pytest.fixture(autouse=True)
+@pytest_asyncio.fixture(autouse=True)
 async def cleanup_test_skill_registry_rows(settings: Settings) -> AsyncIterator[None]:
     await _delete_test_created_skill_rows(settings)
     try:

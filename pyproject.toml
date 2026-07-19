@@ -37,6 +37,7 @@ packages = [
     "apps/worker_agent_profiles",
     "apps/worker_agent_supervisor",
     "apps/worker_agent_launch_agent",
+    "apps/worker_agent_desktop_bridge",
 ]
 
 [tool.uv]

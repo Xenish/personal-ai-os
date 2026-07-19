@@ -1,0 +1,20 @@
+[package]
+name = "worker_agent_desktop_ui"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "worker_agent_desktop_ui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.0.0", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.0.0", features = [] }
+tokio = { version = "1.39", features = ["macros", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.12"

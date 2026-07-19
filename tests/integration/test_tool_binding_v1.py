@@ -2,7 +2,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-import pytest
+import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
@@ -23,7 +23,7 @@ from personal_ai_os.persistence.models.workers import Worker, WorkerCredential, 
 from personal_ai_os.settings import Settings
 
 
-@pytest.fixture(autouse=True)
+@pytest_asyncio.fixture(autouse=True)
 async def restore_native_tool_state(settings: Settings) -> AsyncIterator[None]:
     snapshot = await _snapshot_tool_registry_state(settings, tool_ids=("echo", "python_script"))
     try:

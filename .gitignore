@@ -8,3 +8,6 @@ __pycache__/
 *.pyc
 operator_web/node_modules/
 operator_web/dist/
+worker_agent_desktop_ui/node_modules/
+worker_agent_desktop_ui/dist/
+worker_agent_desktop_ui/src-tauri/target/

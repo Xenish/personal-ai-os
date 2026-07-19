@@ -1,0 +1,38 @@
+{
+	"name": "personal-ai-worker-agent-desktop-ui",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"preview": "vite preview",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check --formatter-enabled=false --assists-enabled=false package.json vite.config.ts src",
+		"format:check": "biome check --formatter-enabled=true --linter-enabled=false --assists-enabled=false package.json vite.config.ts src",
+		"tauri": "tauri",
+		"tauri:dev": "tauri dev",
+		"tauri:build": "tauri build"
+	},
+	"dependencies": {
+		"@tauri-apps/api": "^2.8.0",
+		"react": "^18.3.1",
+		"react-dom": "^18.3.1"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^1.9.4",
+		"@tauri-apps/cli": "^2.8.0",
+		"@testing-library/jest-dom": "^6.7.0",
+		"@testing-library/react": "^16.3.0",
+		"@testing-library/user-event": "^14.6.1",
+		"@types/node": "^24.3.0",
+		"@types/react": "^18.3.23",
+		"@types/react-dom": "^18.3.7",
+		"@vitejs/plugin-react": "^4.7.0",
+		"jsdom": "^26.1.0",
+		"typescript": "^5.9.2",
+		"vite": "^5.4.19",
+		"vitest": "^2.1.9"
+	}
+}
